@@ -6,8 +6,9 @@
  *   To-Do        assigned to me, not answered yet                 → drop: assign to me (state "New")
  *   In Progress  assigned to me, in progress or already answered  → drop: state "In Progress"
  *   Waiting      assigned to me, on hold / awaiting               → drop: asks for state, hold reason, reply
- *   Done         assigned to me, resolved / closed (last 30 days) → drop: asks for state, code and notes
- * A click on a card shows a preview on the right; a double click (or "Open ticket") opens the ticket.
+ *   Done         assigned to me, resolved / closed (last 1–14 days) → drop: asks for state, code and notes
+ * A click on a card shows a preview with the latest message on the right; a double click (or "Open
+ * ticket") opens the ticket. Pinned cards stay at the top of their column.
  *
  * Opened with the board icon in the workspace's navigation bar, Alt+Shift+K or from the extension popup.
  * Colours: Catppuccin (palette.js) – Macchiato with the dark theme, Latte otherwise.
@@ -52,11 +53,15 @@
       notes: ['close_notes', 'u_close_notes', 'resolution_notes', 'u_resolution_notes'],
       reply: ['comments', 'u_comments_html'],
     },
-    // Journal fields that count as "answered the customer" (In Progress) and are shown in the preview
+    // Journal fields that count as "answered the customer" (In Progress)
     replyFields: ['comments', 'u_comments_html'],
+    // Journal fields shown as "latest message" in the preview: reply = visible to the customer
+    messageFields: { comments: 'reply', u_comments_html: 'reply', work_notes: 'note', u_work_notes_html: 'note' },
     callerFields: ['caller_id', 'u_affected_user', 'contact'],
-    doneDays: 30,
-    refreshMs: 60000,
+    // Done column: period to choose from (days), default; the newest one is loaded
+    doneDayOptions: [1, 3, 7, 14],
+    doneDaysDefault: 7,
+    refreshMs: 60000, // auto refresh while the board is open
     limit: 300,
     // Same thresholds as the list highlighting in content.js
     callerReplyAge: { green: 2, yellow: 10 },
@@ -68,7 +73,7 @@
     { id: 'todo', title: 'To-Do', hint: 'Assigned to me, not answered yet', dot: 'sky' },
     { id: 'progress', title: 'In Progress', hint: 'Answered or in progress', dot: 'blue' },
     { id: 'waiting', title: 'Waiting', hint: 'On hold / awaiting', dot: 'yellow' },
-    { id: 'done', title: 'Done', hint: `Resolved or closed, last ${BOARD.doneDays} days`, dot: 'green' },
+    { id: 'done', title: 'Done', hint: 'Resolved or closed in the last', dot: 'green' },
   ];
 
   // State categories by label (English and German labels)
@@ -165,12 +170,14 @@
   async function fetchTable(table) {
     const id = me();
     const fields = ['sys_id', 'number', 'short_description', 'state', 'priority', 'active', 'assigned_to',
-      'assignment_group', 'sys_updated_on', 'u_last_action_from_caller', ...BOARD.callerFields];
+      'assignment_group', 'sys_updated_on', 'u_last_action_from_caller', ...BOARD.callerFields,
+      ...BOARD.callerFields.map((f) => `${f}.user_name`)];
+    const days = Math.max(...BOARD.doneDayOptions);
     // mine (active) · unassigned in my groups (active) · mine, closed within the last n days
     const q = [
       `active=true^assigned_to=${id}`,
       `active=true^assigned_toISEMPTY^${BOARD.myGroups}`,
-      `active=false^assigned_to=${id}^sys_updated_on>=javascript:gs.daysAgoStart(${BOARD.doneDays})`,
+      `active=false^assigned_to=${id}^sys_updated_on>=javascript:gs.daysAgoStart(${days})`,
     ].join('^NQ');
     const rows = await api(`/api/now/table/${table}?sysparm_display_value=all&sysparm_exclude_reference_link=true` +
       `&sysparm_limit=${BOARD.limit}&sysparm_fields=${fields.join(',')}&sysparm_query=${encodeURIComponent(q)}`);
@@ -183,6 +190,7 @@
         priority: val(r.priority), priorityLabel: dv(r.priority),
         assignee: val(r.assigned_to), assigneeName: dv(r.assigned_to), group: dv(r.assignment_group),
         caller: BOARD.callerFields.map((f) => dv(r[f])).find(Boolean) || '',
+        callerUser: BOARD.callerFields.map((f) => val(r[`${f}.user_name`])).find(Boolean) || '',
         updated: utc(val(r.sys_updated_on)), callerActed: val(r.u_last_action_from_caller) === 'true',
         replied: false,
       };
@@ -208,16 +216,72 @@
     }
   }
 
-  // Latest customer-visible comment of a ticket (preview); null if there is none or no access
-  async function lastComment(t) {
+  // Latest message of a ticket for the preview – reply to / from the customer or work note:
+  // { kind: 'reply' | 'note', name, user, text, at } or null. Read from the journal
+  // (sys_journal_field); without access to it from the ticket's own journal fields.
+  async function lastMessage(t) {
     try {
-      const q = `elementIN${BOARD.replyFields.join(',')}^element_id=${t.id}^ORDERBYDESCsys_created_on`;
-      const rows = await api(`/api/now/table/sys_journal_field?sysparm_fields=value,sys_created_by,sys_created_on&sysparm_limit=1&sysparm_query=${encodeURIComponent(q)}`);
+      const q = `elementIN${Object.keys(BOARD.messageFields).join(',')}^element_id=${t.id}^ORDERBYDESCsys_created_on`;
+      const rows = await api(`/api/now/table/sys_journal_field?sysparm_fields=element,value,sys_created_by,sys_created_on&sysparm_limit=1&sysparm_query=${encodeURIComponent(q)}`);
       const r = rows && rows[0];
-      return r ? { text: htmlToText(r.value), by: r.sys_created_by, at: utc(r.sys_created_on) } : null;
+      if (r) {
+        return {
+          kind: BOARD.messageFields[r.element] || 'reply', user: r.sys_created_by, name: await displayName(r.sys_created_by),
+          text: htmlToText(r.value), at: utc(r.sys_created_on),
+        };
+      }
+    } catch (e) {
+      console.warn('[SN Case Layout] board: journal could not be read, using the ticket fields:', e);
+    }
+    return lastMessageFromRecord(t);
+  }
+
+  // Full names of users (journal entries only carry the user name)
+  const names = {};
+  async function displayName(user) {
+    if (!user) return '';
+    if (!(user in names)) {
+      names[user] = api(`/api/now/table/sys_user?sysparm_fields=name&sysparm_limit=1&sysparm_query=${encodeURIComponent(`user_name=${user}`)}`)
+        .then((rows) => (rows && rows[0] && rows[0].name) || user).catch(() => user);
+    }
+    return names[user];
+  }
+
+  // The display value of a journal field holds all its entries, newest first:
+  // "<date time> - <full name> (<field label>)\n<text>\n\n<date time> - …"
+  const JOURNAL_HEAD = /^(\S+ \d{1,2}:\d{2}(?::\d{2})?(?: ?[AP]M)?) - (.+) \(([^()]+)\)\s*$/i;
+  async function lastMessageFromRecord(t) {
+    try {
+      const fields = Object.keys(BOARD.messageFields);
+      const r = await api(`/api/now/table/${t.table}/${t.id}?sysparm_display_value=true&sysparm_fields=${fields.join(',')}`);
+      const entries = fields.map((f) => {
+        const lines = String((r && r[f]) || '').split('\n');
+        const head = lines.length && lines[0].match(JOURNAL_HEAD);
+        if (!head) return null;
+        const body = [];
+        for (let i = 1; i < lines.length; i++) {
+          if (!lines[i - 1].trim() && JOURNAL_HEAD.test(lines[i])) break; // next entry
+          body.push(lines[i]);
+        }
+        return { kind: BOARD.messageFields[f], name: head[2], user: '', text: htmlToText(body.join('\n')), at: parseLocalDate(head[1]) };
+      }).filter(Boolean);
+      entries.sort((x, y) => (y.at || 0) - (x.at || 0));
+      return entries[0] || null;
     } catch (e) {
       return null;
     }
+  }
+
+  // Date/time in the user's format: yyyy-mm-dd, dd.mm.yyyy, mm/dd/yyyy or dd-mm-yyyy (local time)
+  function parseLocalDate(s) {
+    const m = String(s).match(/^(\d{1,4})([./-])(\d{1,2})\2(\d{1,4}) (\d{1,2}):(\d{2})(?::(\d{2}))?(?: ?([AP]M))?$/i);
+    if (!m) return NaN;
+    const [, a, sep, b, c, h, mi, sec, ap] = m;
+    let y, mo, d;
+    if (a.length === 4) { y = a; mo = b; d = c; } else if (sep === '/') { mo = a; d = b; y = c; } else { d = a; mo = b; y = c; }
+    let hour = Number(h);
+    if (ap) hour = hour % 12 + (/pm/i.test(ap) ? 12 : 0);
+    return new Date(Number(y), Number(mo) - 1, Number(d), hour, Number(mi), Number(sec || 0)).getTime();
   }
 
   function htmlToText(s) {
@@ -229,7 +293,7 @@
 
   function columnOf(t) {
     const mine = t.assignee === me();
-    if (t.cat === 'done') return mine && Date.now() - t.updated <= BOARD.doneDays * 86400000 ? 'done' : null;
+    if (t.cat === 'done') return mine && Date.now() - t.updated <= S.doneDays * 86400000 ? 'done' : null;
     if (!t.assignee) return 'backlog';
     if (!mine) return null;
     if (t.cat === 'waiting') return 'waiting';
@@ -295,7 +359,7 @@
     button.bubble { height: auto; padding: 5px 12px 5px 10px; font-size: 12px; }
     button.bubble.-off { opacity: .45; text-decoration: line-through; }
     main { flex: 1; min-height: 0; display: flex; }
-    .cols { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(5, minmax(170px, 1fr)); gap: 12px; padding: 16px 20px; overflow: auto; }
+    .cols { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(5, minmax(170px, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 12px; padding: 16px 20px; overflow: auto; }
     .col {
       display: flex; flex-direction: column; min-height: 0; border-radius: 12px; padding: 12px 0 0;
       background: var(--mantle); border: 2px solid transparent;
@@ -306,15 +370,22 @@
     .col > h2 .count {
       margin-left: auto; font-size: 12px; padding: 0 8px; border-radius: 999px; background: var(--surface0); color: var(--subtext1);
     }
-    .col > .hint { padding: 2px 12px 8px; font-size: 12px; color: var(--subtext1); }
-    .cards { flex: 1; overflow-y: auto; padding: 0 8px 8px; display: flex; flex-direction: column; gap: 8px; }
+    .col > .hint { padding: 2px 12px 8px; font-size: 12px; color: var(--subtext1); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .col > .hint select {
+      font: inherit; color: var(--text); background: var(--base); border: 1px solid var(--surface1);
+      border-radius: 6px; padding: 1px 4px; cursor: pointer;
+    }
+    .cards { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 8px; display: flex; flex-direction: column; gap: 8px; }
     .empty { padding: 12px 4px; font-size: 12px; text-align: center; color: var(--subtext0); }
     .card {
-      position: relative; display: flex; flex-direction: column; gap: 5px; text-decoration: none; color: var(--text);
+      flex: none; position: relative; display: flex; flex-direction: column; gap: 5px; text-decoration: none; color: var(--text);
       cursor: grab; padding: 10px 12px 10px 14px; border-radius: 10px; overflow: hidden;
       background: var(--card); border: 1px solid var(--surface1); box-shadow: var(--shadow);
     }
     .card:hover { border-color: var(--overlay0); }
+    .card:focus-visible { outline: 2px solid var(--mauve); outline-offset: 1px; }
+    .card.-pinned { border-top: 3px solid var(--mauve); padding-top: 8px; }
+    .card.-selected.-pinned { border-top-width: 3px; padding-top: 8px; }
     .card.-selected { border: 2px solid var(--mauve); padding: 9px 11px 9px 13px; }
     .card.-done { opacity: .78; }
     .card.-dragging { opacity: .4; }
@@ -323,7 +394,15 @@
     .card .bar { position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--bar); }
     .card .top { display: flex; align-items: center; gap: 6px; }
     .num { font-size: 12px; font-weight: 700; color: var(--subtext1); }
-    .prio { margin-left: auto; font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 4px; background: var(--surface0); color: var(--subtext1); }
+    .pin {
+      flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent;
+      color: var(--subtext0); opacity: 0; display: inline-flex; align-items: center; justify-content: center;
+    }
+    .pin:hover { background: var(--surface0); color: var(--text); border: 0; }
+    .card:hover .pin, .card:focus-within .pin, .pin:focus-visible, .pin.-on { opacity: 1; }
+    .pin.-on { color: var(--mauve); }
+    .card .top .bubble { margin-right: auto; }
+    .prio { font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 4px; background: var(--surface0); color: var(--subtext1); }
     .prio.p1 { background: var(--red); color: var(--on-accent); }
     .prio.p2 { background: ${tint('peach', 30)}; color: var(--text); }
     .prio.p3 { background: ${tint('yellow', 30)}; color: var(--text); }
@@ -339,13 +418,17 @@
     }
     aside[hidden] { display: none; }
     aside .head { display: flex; align-items: center; gap: 8px; }
-    aside .head .x { margin-left: auto; width: 32px; padding: 0; }
+    aside .head .pinbtn { margin-left: auto; }
+    aside .head .pinbtn.-on { color: var(--mauve); border-color: var(--mauve); }
+    aside .head .x { width: 32px; padding: 0; }
     aside h3 { margin: 0; font-size: 18px; line-height: 1.3; word-break: break-word; }
     aside dl { margin: 0; display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 6px 10px; font-size: 13px; }
     aside dt { color: var(--subtext1); }
     aside dd { margin: 0; word-break: break-word; }
     .comment { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 10px; background: var(--base); border: 1px solid var(--surface1); }
     .comment.-caller { background: ${tint('green', 14)}; border-color: ${tint('green', 45)}; }
+    .comment.-me, .comment.-reply { background: ${tint('blue', 10)}; border-color: ${tint('blue', 40)}; }
+    .comment.-note { background: ${tint('yellow', 14)}; border-color: ${tint('yellow', 50)}; }
     .comment .by { font-size: 12px; font-weight: 700; color: var(--subtext1); }
     .comment .txt { font-size: 13px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow-y: auto; }
     aside .actions { margin-top: auto; display: flex; gap: 8px; }
@@ -389,7 +472,7 @@
   const S = {
     root: null, // shadow root of the overlay
     tickets: [],
-    hiddenTypes: new Set(readHiddenTypes()),
+    hiddenTypes: new Set(readStored('hiddenTypes', [])),
     search: '',
     selected: null,
     loading: false,
@@ -397,13 +480,28 @@
     dragId: null,
     busy: false,
     theme: '',
+    pins: new Set(readStored('pins', [])),
+    doneDays: BOARD.doneDayOptions.includes(readStored('doneDays', 0)) ? readStored('doneDays', 0) : BOARD.doneDaysDefault,
   };
 
-  function readHiddenTypes() {
-    try { return JSON.parse(localStorage.getItem('sncl.board.hiddenTypes') || '[]'); } catch (e) { return []; }
+  // Board settings of this browser (hidden types, pinned tickets, Done period)
+  function readStored(key, fallback) {
+    try {
+      const v = JSON.parse(localStorage.getItem(`sncl.board.${key}`));
+      return v == null ? fallback : v;
+    } catch (e) {
+      return fallback;
+    }
   }
-  function saveHiddenTypes() {
-    try { localStorage.setItem('sncl.board.hiddenTypes', JSON.stringify([...S.hiddenTypes])); } catch (e) { /* ignore */ }
+  function store(key, value) {
+    try { localStorage.setItem(`sncl.board.${key}`, JSON.stringify(value)); } catch (e) { /* ignore */ }
+  }
+  const saveHiddenTypes = () => store('hiddenTypes', [...S.hiddenTypes]);
+
+  function togglePin(id) {
+    if (S.pins.has(id)) S.pins.delete(id); else S.pins.add(id);
+    store('pins', [...S.pins]);
+    render();
   }
 
   const el = (tag, cls, text) => {
@@ -422,6 +520,7 @@
 
   const SEARCH_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>';
   const CLOSE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>';
+  const PIN_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"></path><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4z"></path></svg>';
   const CHECK_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>';
 
   function ago(ms) {
@@ -506,7 +605,15 @@
       const dot = el('span', 'dot');
       dot.style.setProperty('--dot', `var(--${c.dot})`);
       h.append(dot, el('span', null, c.title), el('span', 'count'));
-      sec.append(h, el('div', 'hint', c.hint), el('div', 'cards'));
+      const hint = el('div', 'hint', c.hint);
+      if (c.id === 'done') {
+        const sel = el('select');
+        sel.setAttribute('aria-label', 'Show resolved or closed tickets of the last');
+        BOARD.doneDayOptions.forEach((d) => sel.appendChild(new Option(`${d} ${d === 1 ? 'day' : 'days'}`, String(d), false, d === S.doneDays)));
+        sel.addEventListener('change', () => { S.doneDays = Number(sel.value); store('doneDays', S.doneDays); render(); });
+        hint.appendChild(sel);
+      }
+      sec.append(h, hint, el('div', 'cards'));
       sec.addEventListener('dragover', (e) => {
         if (!S.dragId) return;
         e.preventDefault();
@@ -540,7 +647,9 @@
     S.tickets.forEach((t) => { const c = columnOf(t); if (c && visible(t)) by[c].push(t); });
     const prio = (t) => Number(t.priority) || 9;
     COLUMNS.forEach((c) => {
-      const list = by[c.id].sort(c.id === 'done' ? (a, b) => b.updated - a.updated : (a, b) => prio(a) - prio(b) || a.updated - b.updated);
+      const order = c.id === 'done' ? (a, b) => b.updated - a.updated : (a, b) => prio(a) - prio(b) || a.updated - b.updated;
+      const pinned = (t) => (S.pins.has(t.id) ? 0 : 1);
+      const list = by[c.id].sort((a, b) => pinned(a) - pinned(b) || order(a, b));
       const sec = S.root.querySelector(`.col[data-col="${c.id}"]`);
       sec.querySelector('.count').textContent = String(list.length);
       const box = sec.querySelector('.cards');
@@ -556,12 +665,27 @@
 
   const recordUrl = (t) => `/now/sow/record/${t.table}/${t.id}`;
 
+  function pinButton(t, cls) {
+    const on = S.pins.has(t.id);
+    const b = el('button', `${cls}${on ? ' -on' : ''}`);
+    b.type = 'button';
+    b.innerHTML = PIN_ICON;
+    b.title = on ? 'Unpin' : 'Pin to the top';
+    b.setAttribute('aria-label', b.title);
+    b.setAttribute('aria-pressed', String(on));
+    b.addEventListener('click', (e) => { e.stopPropagation(); togglePin(t.id); });
+    b.addEventListener('dblclick', (e) => e.stopPropagation());
+    return b;
+  }
+
   function card(t) {
-    const a = el('a', 'card');
-    a.href = recordUrl(t);
+    const a = el('div', 'card');
+    a.tabIndex = 0;
     a.draggable = true;
     a.dataset.id = t.id;
+    a.title = 'Click: preview · Double click: open · Ctrl+click: new tab';
     a.classList.toggle('-selected', t.id === S.selected);
+    a.classList.toggle('-pinned', S.pins.has(t.id));
     a.classList.toggle('-done', t.cat === 'done');
     if (t.cat !== 'done' && t.callerActed) {
       a.classList.add('-caller');
@@ -577,6 +701,7 @@
       p.title = t.priorityLabel;
       top.appendChild(p);
     }
+    top.appendChild(pinButton(t, 'pin'));
     const meta = el('div', 'meta', [t.caller, t.group].filter(Boolean).join(' · '));
     meta.title = meta.textContent;
     const foot = el('div', 'foot');
@@ -596,18 +721,28 @@
       S.dragId = null;
       S.root.querySelectorAll('.col.-over').forEach((c) => c.classList.remove('-over'));
     });
-    // click: preview · double click: open · Ctrl/Cmd/middle click: new tab (browser default)
+    // click: preview · double click: open · Ctrl/Cmd/Shift or middle click: new tab
     a.addEventListener('click', (e) => {
-      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-      e.preventDefault();
+      if (e.ctrlKey || e.metaKey || e.shiftKey) { newTab(t); return; }
       select(t.id === S.selected ? null : t.id);
     });
-    a.addEventListener('dblclick', (e) => { e.preventDefault(); openTicket(t); });
+    a.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); newTab(t); } });
+    a.addEventListener('dblclick', () => openTicket(t));
+    a.addEventListener('keydown', (e) => {
+      if (e.target !== a || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) newTab(t);
+      else if (e.key === 'Enter' && t.id === S.selected) openTicket(t);
+      else select(t.id);
+    });
     return a;
   }
 
+  const newTab = (t) => window.open(recordUrl(t), '_blank', 'noopener');
+
   function select(id) {
     S.selected = id;
+    if (id) myUserName().catch(() => {}); // for "Your reply" in the preview
     S.root.querySelectorAll('.card').forEach((c) => c.classList.toggle('-selected', c.dataset.id === id));
     const t = id && S.tickets.find((x) => x.id === id);
     if (t) renderPreview(t, true);
@@ -629,7 +764,9 @@
     x.innerHTML = CLOSE_ICON;
     x.setAttribute('aria-label', 'Close preview');
     x.addEventListener('click', () => select(null));
-    head.append(bubble(t.table), el('span', 'num', t.number), x);
+    const pin = pinButton(t, 'pinbtn');
+    pin.append(document.createTextNode(S.pins.has(t.id) ? 'Pinned' : 'Pin'));
+    head.append(bubble(t.table), el('span', 'num', t.number), pin, x);
     const dl = el('dl');
     [['Caller', t.caller], ['Group', t.group], ['Assigned to', t.assigneeName || 'Unassigned'], ['State', t.stateLabel],
       ['Priority', t.priorityLabel], ['Updated', ago(t.updated)]].forEach(([k, v]) => {
@@ -637,7 +774,7 @@
       dl.append(el('dt', null, k), el('dd', null, v));
     });
     const box = el('div', 'comment');
-    box.append(el('span', 'by', 'Loading the latest comment…'));
+    box.append(el('span', 'by', 'Loading the latest message…'));
     const actions = el('div', 'actions');
     const openBtn = el('button', 'primary', 'Open ticket');
     openBtn.type = 'button';
@@ -652,16 +789,24 @@
     const show = (c) => {
       aside.__comment = c;
       box.textContent = '';
-      if (!c) { box.remove(); return; }
-      box.classList.toggle('-caller', t.callerActed);
-      box.append(el('span', 'by', `${t.callerActed ? 'Last reply from caller' : 'Latest comment'} · ${c.by} · ${ago(c.at)}`),
-        el('div', 'txt', c.text || '–'));
+      if (!c) { box.append(el('span', 'by', 'No messages yet')); return; }
+      const who = messageAuthor(t, c);
+      const label = c.kind === 'note' ? 'Work note' : who === 'caller' ? 'Reply from caller' : who === 'me' ? 'Your reply' : 'Reply to customer';
+      box.className = `comment -${c.kind === 'note' ? 'note' : who === 'caller' ? 'caller' : 'reply'}`;
+      box.append(el('span', 'by', [label, c.name, ago(c.at)].filter(Boolean).join(' · ')), el('div', 'txt', c.text || '–'));
     };
     if (comment !== undefined) show(comment);
-    else lastComment(t).then((c) => { if (aside.__id === t.id) show(c); });
+    else lastMessage(t).then((c) => { if (aside.__id === t.id) show(c); });
   }
 
-  const previewSig = (t) => [t.state, t.assignee, t.updated, t.callerActed].join('|');
+  const previewSig = (t) => [t.state, t.assignee, t.updated, t.callerActed, S.pins.has(t.id)].join('|');
+
+  // Who wrote a message: 'caller', 'me' or '' (someone else)
+  function messageAuthor(t, c) {
+    if ((c.user && c.user === t.callerUser) || (c.name && c.name === t.caller)) return 'caller';
+    if ((c.user && c.user === userName) || (t.assignee === me() && c.name && c.name === t.assigneeName)) return 'me';
+    return '';
+  }
 
   function openTicket(t) {
     close();
@@ -704,6 +849,12 @@
     }));
     await markReplied(all);
     S.tickets = all;
+    // forget pins of tickets that are no longer on the board (only after a complete load)
+    if (!failed.length) {
+      const shown = new Set(all.filter((t) => columnOf(t)).map((t) => t.id));
+      const keep = [...S.pins].filter((id) => shown.has(id));
+      if (keep.length !== S.pins.size) { S.pins = new Set(keep); store('pins', keep); }
+    }
     S.loading = false;
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     if (failed.length) status(`Could not load: ${failed.join(', ')} · ${time}`, true);
@@ -893,6 +1044,34 @@
     if (S.root) S.root.querySelector('.ov').hidden = true;
     syncNavButton();
   }
+
+  // Mouse wheel: ServiceNow handles wheel events on the page itself, so they don't scroll the board.
+  // While the board is open, wheel events over it scroll the nearest scrollable area inside it.
+  function onWheel(e) {
+    if (!isOpen() || !S.root) return;
+    const path = e.composedPath();
+    if (!path.includes(S.root.host)) return;
+    const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
+    let dx = e.deltaX * scale;
+    let dy = e.deltaY * scale;
+    if (e.shiftKey && !dx) { dx = dy; dy = 0; }
+    const canScroll = (n, x, y) => {
+      if (!(n instanceof Element)) return false;
+      const cs = getComputedStyle(n);
+      if (y && /auto|scroll/.test(cs.overflowY) && n.scrollHeight > n.clientHeight) {
+        if ((y < 0 && n.scrollTop > 0) || (y > 0 && n.scrollTop + n.clientHeight < n.scrollHeight - 1)) return true;
+      }
+      if (x && /auto|scroll/.test(cs.overflowX) && n.scrollWidth > n.clientWidth) {
+        if ((x < 0 && n.scrollLeft > 0) || (x > 0 && n.scrollLeft + n.clientWidth < n.scrollWidth - 1)) return true;
+      }
+      return false;
+    };
+    e.preventDefault();
+    e.stopPropagation();
+    const target = path.slice(0, path.indexOf(S.root.host)).find((n) => canScroll(n, dx, dy));
+    if (target) target.scrollBy({ left: dx, top: dy });
+  }
+  window.addEventListener('wheel', onWheel, { capture: true, passive: false });
 
   const isOpen = () => !!S.root && !S.root.querySelector('.ov').hidden;
   const toggle = () => (isOpen() ? close() : open());

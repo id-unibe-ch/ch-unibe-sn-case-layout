@@ -89,14 +89,17 @@ in the workspace's navigation bar on the left (below the other icons), **Alt+Shi
 | **To-Do** | Assigned to you, not answered yet | assigns it to you (state *New*) |
 | **In Progress** | Assigned to you, in progress – or already answered by you | sets the state to *In Progress* |
 | **Waiting** | Assigned to you, on hold / awaiting | asks for the state, the on hold reason and an optional reply to the customer |
-| **Done** | Assigned to you, resolved or closed in the last 30 days | asks for the state, resolution code and resolution notes |
+| **Done** | Assigned to you, resolved or closed in the last 1, 3, 7 or 14 days (choose in the column, default 7) | asks for the state, resolution code and resolution notes |
 
 - The coloured bubbles show the ticket type; click them in the header to hide or show a type.
   The filter field searches number, title, caller and group.
 - Green cards: the caller acted last – the bar shows how long they have been waiting (same colours
   as in the lists).
-- **Click** a card for a preview with the latest customer-visible comment, **double-click** (or
-  *Open ticket*) to open it, **Ctrl/Cmd+click** for a new tab.
+- **Click** a card for a preview with the latest message – reply from the caller, reply to the
+  customer or work note; **double-click** (or *Open ticket*) to open it, **Ctrl/Cmd+click** or
+  middle click for a new tab.
+- **Pin** a card (pin icon on the card or in the preview) to keep it at the top of its column.
+  Pins are saved in this browser and removed once the ticket is no longer on the board.
 - The board refreshes every minute while it is open. Changes go through your own ServiceNow
   session – if ServiceNow refuses one (e.g. a business rule), you get a message and the card stays.
 
