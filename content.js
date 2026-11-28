@@ -270,11 +270,14 @@
       (l.tabs || []).some((t) => (t.sections || []).some((re) => titles.some((ti) => re.test(ti))))) || null;
   }
 
-  // A record that has not been saved yet (sys_id "-1…", e.g. /record/<table>/-1_uid_1/…) has no
-  // activity stream and no compose area – the hidden and moved fields would be unreachable there
+  // A record that has not been saved yet (URL /record/<table>/-1_uid_1/…) has no activity stream
+  // and no compose area – the hidden and moved fields would be unreachable there. The form already
+  // carries a generated sys_id, so the URL decides: it belongs to the visible form; a form in a
+  // background workspace tab keeps what was found while it was visible.
   function isNewRecord(form) {
-    if (typeof form.sysId === 'string' && form.sysId) return form.sysId.startsWith('-1');
-    return !!form.offsetParent && /\/record\/[^/]+\/-1(?:[_/]|$)/.test(location.pathname);
+    if (typeof form.sysId === 'string' && form.sysId.startsWith('-1')) return true;
+    if (form.offsetParent) form.__sowclIsNew = /\/record\/[^/]+\/-1(?:[_/]|$)/.test(location.pathname);
+    return !!form.__sowclIsNew;
   }
 
   // Show fields again that were hidden on this form before (e.g. the form element is reused)
