@@ -96,6 +96,8 @@ in the workspace's navigation bar on the left (below the other icons), **Alt+Shi
 - Assignment and state changes are saved one after the other. If ServiceNow refuses a state change
   (e.g. a business rule), the ticket stays assigned and you can open it from the message.
 - The coloured bubbles show the ticket type; click them in the header to hide or show a type.
+  The group selection next to them shows only the tickets of one assignment group (with the number
+  of tickets per group).
   The filter field searches number, title, caller and group.
 - Green cards: the caller acted last – the bar shows how long they have been waiting (same colours
   as in the lists).

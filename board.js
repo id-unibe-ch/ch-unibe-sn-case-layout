@@ -353,6 +353,11 @@
     .search input { border: 0; outline: 0; font: inherit; width: 100%; background: transparent; color: var(--text); }
     .search:focus-within { border-color: var(--mauve); }
     .types { display: flex; gap: 6px; }
+    .groupfilter {
+      height: 34px; max-width: 260px; padding: 0 8px; font: inherit; color: var(--text); cursor: pointer;
+      background: var(--base); border: 1px solid var(--surface1); border-radius: 8px;
+    }
+    .groupfilter.-on { border-color: var(--mauve); }
     .status { font-size: 12px; color: var(--subtext1); }
     .status.-err { color: var(--red); font-weight: 700; }
     .spacer { flex: 1; }
@@ -502,6 +507,7 @@
     busy: false,
     theme: '',
     pins: new Set(readStored('pins', [])),
+    group: readStored('group', ''), // assignment group filter ('' = all)
     moved: readStored('moved', {}), // sys_id → { col, at }: cards moved to To-Do / In Progress
     doneDays: BOARD.doneDayOptions.includes(readStored('doneDays', 0)) ? readStored('doneDays', 0) : BOARD.doneDaysDefault,
   };
@@ -586,6 +592,7 @@
           <h1>Ticket board</h1>
           <label class="search">${SEARCH_ICON}<input type="search" placeholder="Filter: number, title, caller, group" aria-label="Filter tickets"></label>
           <div class="types" aria-label="Ticket types"></div>
+          <select class="groupfilter" aria-label="Assignment group"></select>
           <span class="status" aria-live="polite"></span>
           <span class="spacer"></span>
           <button type="button" class="refresh">Refresh</button>
@@ -614,6 +621,11 @@
         render();
       });
       types.appendChild(b);
+    });
+    root.querySelector('.groupfilter').addEventListener('change', (e) => {
+      S.group = e.target.value;
+      store('group', S.group);
+      render();
     });
     root.querySelector('.search input').addEventListener('input', (e) => { S.search = e.target.value.trim().toLowerCase(); render(); });
     root.querySelector('.refresh').addEventListener('click', () => load());
@@ -659,12 +671,37 @@
 
   function visible(t) {
     if (S.hiddenTypes.has(t.table)) return false;
+    if (S.group && t.groupId !== S.group) return false;
     if (!S.search) return true;
     return [t.number, t.title, t.caller, t.group].some((s) => String(s || '').toLowerCase().includes(S.search));
   }
 
+  // Group filter: my assignment groups plus the groups of the tickets on the board, with counts
+  function renderGroupFilter() {
+    const sel = S.root.querySelector('.groupfilter');
+    const count = {};
+    const names = {};
+    (myGroups || []).forEach((g) => { names[g.id] = g.name; count[g.id] = 0; });
+    S.tickets.forEach((t) => {
+      if (!t.groupId || !columnOf(t) || S.hiddenTypes.has(t.table)) return;
+      names[t.groupId] = names[t.groupId] || t.group;
+      count[t.groupId] = (count[t.groupId] || 0) + 1;
+    });
+    if (S.group && !names[S.group]) { names[S.group] = 'Selected group'; count[S.group] = 0; }
+    const ids = Object.keys(names).sort((a, b) => names[a].localeCompare(names[b]));
+    const sig = [S.group, ...ids.map((id) => `${id}:${count[id]}`)].join('|');
+    if (sel.__sig !== sig) {
+      sel.__sig = sig;
+      sel.textContent = '';
+      sel.appendChild(new Option('All groups', '', false, !S.group));
+      ids.forEach((id) => sel.appendChild(new Option(`${names[id]} (${count[id]})`, id, false, id === S.group)));
+    }
+    sel.classList.toggle('-on', !!S.group);
+  }
+
   function render() {
     if (!S.root) return;
+    renderGroupFilter();
     const by = Object.fromEntries(COLUMNS.map((c) => [c.id, []]));
     S.tickets.forEach((t) => { const c = columnOf(t); if (c && visible(t)) by[c].push(t); });
     const prio = (t) => Number(t.priority) || 9;
@@ -889,7 +926,7 @@
         failed.push(BOARD.tables[table].label);
       }
     }));
-    await markReplied(all);
+    await Promise.all([markReplied(all), loadMyGroups().catch(() => [])]);
     S.tickets = all;
     // pins are released when a ticket is done, and forgotten when it is no longer on the board
     // (the latter only after a complete load)
