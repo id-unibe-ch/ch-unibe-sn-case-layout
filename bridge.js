@@ -1,6 +1,7 @@
 // Isolated world: reads the user's settings from chrome.storage.sync and passes them to
 // content.js (MAIN world) via attributes on <html>:
-//   data-sowcl-theme   – "latte" or "macchiato" while a Catppuccin theme is enabled (never on classic UI pages)
+//   data-sowcl-theme   – "latte" or "macchiato" while a Catppuccin theme is enabled (never on classic UI pages);
+//                        "Follow system" resolves to Macchiato with a dark OS setting, Latte otherwise
 //   data-sowcl-config  – JSON with descriptionAtBottom, showEmailTab, startTab, markCallerReplies, paneWidth, filterEnabled,
 //                        postTypes, enforcePrefs, enforceEnglish, plainHighlights, makeover, boardButton, boardTheme
 (() => {
@@ -8,10 +9,13 @@
   // breaks – always use ServiceNow's own theme there
   const isClassic = () => location.pathname.startsWith('/now/nav/ui/classic/');
   let current = null;
+  const darkOS = window.matchMedia('(prefers-color-scheme: dark)');
+  const resolveTheme = (t) => (t === 'system' ? (darkOS.matches ? 'macchiato' : 'latte') : t);
   const apply = (s) => {
     current = s;
+    const theme = resolveTheme(s.theme);
     const html = document.documentElement;
-    if (s.theme !== 'servicenow' && !isClassic()) html.setAttribute('data-sowcl-theme', s.theme);
+    if (theme !== 'servicenow' && !isClassic()) html.setAttribute('data-sowcl-theme', theme);
     else html.removeAttribute('data-sowcl-theme');
     html.setAttribute('data-sowcl-config', JSON.stringify({
       descriptionAtBottom: s.descriptionAtBottom,
@@ -27,12 +31,14 @@
       enforceEnglish: !!s.enforceEnglish,
       boardButton: !!s.boardButton,
       // the ticket board always uses Catppuccin: Macchiato with the dark theme, Latte otherwise
-      boardTheme: s.theme === 'macchiato' ? 'macchiato' : 'latte',
+      boardTheme: theme === 'macchiato' ? 'macchiato' : 'latte',
     }));
   };
   const load = () => chrome.storage.sync.get(SNCL_STORAGE_QUERY, (s) => apply(snclSettings(s)));
   load();
   chrome.storage.onChanged.addListener((changes, area) => { if (area === 'sync') load(); });
+  // "Follow system": switch along with the OS (e.g. automatic dark mode in the evening)
+  darkOS.addEventListener('change', () => { if (current && current.theme === 'system') apply(current); });
   // The Next Experience shell navigates without page loads – re-apply when the URL changes
   let lastPath = location.pathname;
   setInterval(() => {

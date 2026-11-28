@@ -134,7 +134,8 @@ in the workspace's navigation bar on the left (below the other icons), **Alt+Shi
 ### Themes
 
 The workspace uses the [Catppuccin](https://catppuccin.com) colours: **Macchiato** (dark, default)
-or **Latte** (light). *ServiceNow default* keeps ServiceNow's own colours; the ticket board then
+or **Latte** (light), or *Follow system* – Macchiato when the operating system is in dark mode, Latte
+otherwise, switching along with it. *ServiceNow default* keeps ServiceNow's own colours; the ticket board then
 uses Latte. Classic UI pages (`/now/nav/ui/classic/…`) always keep ServiceNow's own theme, because
 they don't render correctly otherwise.
 
@@ -157,7 +158,7 @@ Click the extension icon to open the settings.
 
 | Setting | Default | Description |
 |---|---|---|
-| Theme | Catppuccin Macchiato | Colours of the workspace: Macchiato (dark), Latte (light) or ServiceNow default. |
+| Theme | Catppuccin Macchiato | Colours of the workspace: Macchiato (dark), Latte (light), Follow system or ServiceNow default. |
 | Modern layout | on | Cards, segmented tabs, coloured activity and list chips (see [Themes](#themes)). |
 | Board button in the navigation bar | on | Board icon in the navigation bar on the left (the board also opens with Alt+Shift+K). |
 | Plain text instead of ServiceNow highlights | on | Shows ServiceNow's coloured boxes in list cells as normal text (see [Lists](#lists)). |
