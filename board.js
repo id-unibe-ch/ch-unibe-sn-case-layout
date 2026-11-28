@@ -454,6 +454,8 @@
     .toast svg { flex: none; color: var(--green-strong); }
     .toast.-err { background: var(--red); color: var(--on-accent); }
     .toast.-err svg { display: none; }
+    .toast button { flex: none; height: 30px; padding: 0 12px; color: inherit; background: transparent; border: 1px solid currentColor; }
+    .toast button:hover { border-color: currentColor; background: rgba(255, 255, 255, .15); }
     .toast[hidden], .modal[hidden] { display: none; }
     .modal { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--backdrop); }
     .modal form {
@@ -839,15 +841,28 @@
     s.classList.toggle('-err', !!err);
   }
 
-  function toast(text, err) {
+  // ticket: offer "Open ticket" (e.g. when ServiceNow refused a change)
+  function toast(text, err, ticket) {
     const t = S.root && S.root.querySelector('.toast');
     if (!t) return;
     t.innerHTML = CHECK_ICON;
     t.appendChild(el('span', null, text));
+    if (ticket) {
+      const b = el('button', null, 'Open ticket');
+      b.type = 'button';
+      b.addEventListener('click', () => openTicket(ticket));
+      t.appendChild(b);
+    }
     t.classList.toggle('-err', !!err);
     t.hidden = false;
     clearTimeout(toast.timer);
-    toast.timer = setTimeout(() => { t.hidden = true; }, err ? 8000 : 4000);
+    toast.timer = setTimeout(() => { t.hidden = true; }, ticket ? 15000 : err ? 8000 : 4000);
+  }
+
+  // "Operation against file 'incident' was aborted by Business Rule 'X^<sys_id>'. Business Rule Stack: …"
+  function readableError(msg) {
+    const m = String(msg || '').match(/aborted by Business Rule '([^'^]+)/i);
+    return m ? `ServiceNow refused the change (business rule “${m[1].trim()}”). Open the ticket to change it there.` : msg;
   }
 
   async function load() {
@@ -899,18 +914,18 @@
       return;
     }
     const patch = {};
+    let note = '';
     if (col !== 'backlog' && t.assignee !== me()) patch.assigned_to = me();
     if (col === 'backlog') {
       patch.assigned_to = '';
     } else if (col === 'todo') {
-      if (t.replied && t.cat === 'new') {
-        toast(`${t.number} has already been answered and stays in In Progress.`);
-        return;
-      }
-      if (t.cat !== 'new') {
-        const s = targetState(meta, 'new');
-        if (!s) { toast(`${type} has no "New" state.`, true); return; }
-        patch.state = s.value;
+      // the state is never set back to "New" (ServiceNow's state handling refuses that) – a ticket
+      // that is further along is only assigned and shows up where its state belongs
+      if (t.cat !== 'new' || t.replied) {
+        const why = t.cat === 'new' ? 'it has already been answered' : `its state is ${t.stateLabel}`;
+        const goes = COLUMNS.find((c) => c.id === columnOf({ ...t, assignee: me() }));
+        if (!patch.assigned_to) { toast(`${t.number} stays in ${goes ? goes.title : 'its column'} because ${why}.`); return; }
+        note = `${t.number} is assigned to you. It shows up in ${goes ? goes.title : 'its column'} because ${why}.`;
       }
     } else if (col === 'progress') {
       if (t.cat !== 'progress') {
@@ -923,26 +938,32 @@
       if (!extra) return; // cancelled
       Object.assign(patch, extra);
     }
-    await save(t, patch, COLUMNS.find((c) => c.id === col).title);
+    await save(t, patch, COLUMNS.find((c) => c.id === col).title, note);
   }
 
-  async function save(t, patch, colTitle) {
+  // Assignment and the other changes are saved one after the other: if ServiceNow refuses the
+  // state change, the ticket is still assigned
+  async function save(t, patch, colTitle, note) {
     S.busy = true;
     const cardEl = S.root.querySelector(`.card[data-id="${t.id}"]`);
     if (cardEl) cardEl.classList.add('-saving');
+    const { assigned_to: assignee, ...rest } = patch;
+    const steps = 'assigned_to' in patch && Object.keys(rest).length ? [{ assigned_to: assignee }, rest] : [patch];
+    let saved = 0;
     try {
-      const r = await api(`/api/now/table/${t.table}/${t.id}?sysparm_fields=state,assigned_to`, {
-        method: 'PATCH', body: JSON.stringify(patch),
-      });
-      // business rules may silently refuse a change
-      if (patch.state && r && val(r.state) && val(r.state) !== patch.state) {
-        toast(`ServiceNow did not change the state of ${t.number}. Open the ticket to see why.`, true);
-      } else {
-        toast(`${t.number} moved to ${colTitle}.`);
+      for (const body of steps) {
+        const r = await api(`/api/now/table/${t.table}/${t.id}?sysparm_fields=state,assigned_to`, {
+          method: 'PATCH', body: JSON.stringify(body),
+        });
+        // business rules may also refuse a change silently
+        if (body.state && r && val(r.state) && val(r.state) !== body.state) throw new Error('ServiceNow did not change the state.');
+        saved++;
       }
+      toast(note || `${t.number} moved to ${colTitle}.`);
     } catch (e) {
       console.warn('[SN Case Layout] board: update failed:', e);
-      toast(`Could not update ${t.number}: ${e.message}`, true);
+      const partial = saved && steps.length > 1 ? ' It is assigned to you, but its state was not changed.' : '';
+      toast(`Could not update ${t.number}: ${readableError(e.message)}${partial}`, true, t);
     } finally {
       S.busy = false;
       await load();
