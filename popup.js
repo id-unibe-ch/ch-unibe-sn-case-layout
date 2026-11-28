@@ -73,9 +73,7 @@ $('openBoard').addEventListener('click', async () => {
     if (!res || !res.ok) throw new Error((res && res.error) || 'No answer');
     window.close();
   } catch (e) {
-    hint.textContent = /Receiving end does not exist|Could not establish/.test(e.message)
-      ? 'Please open a ServiceNow workspace tab (serviceportal.unibe.ch) and try again.'
-      : e.message;
+    hint.textContent = await connectionHint(e);
   }
 });
 
@@ -124,9 +122,7 @@ $('addLists').addEventListener('click', async () => {
       hint.textContent = 'Done. No lists added or changed.';
     }
   } catch (e) {
-    hint.textContent = /Receiving end does not exist|Could not establish/.test(e.message)
-      ? 'Please open a ServiceNow workspace tab (serviceportal.unibe.ch) and try again.'
-      : e.message;
+    hint.textContent = await connectionHint(e);
   } finally {
     btn.disabled = false;
   }
@@ -159,9 +155,7 @@ $('removeLists').addEventListener('click', async () => {
       hint.textContent = `No SN: lists found.${failed}`;
     }
   } catch (e) {
-    hint.textContent = /Receiving end does not exist|Could not establish/.test(e.message)
-      ? 'Please open a ServiceNow workspace tab (serviceportal.unibe.ch) and try again.'
-      : e.message;
+    hint.textContent = await connectionHint(e);
   } finally {
     btn.disabled = false;
   }
@@ -181,8 +175,19 @@ $('snapshot').addEventListener('click', async () => {
     a.click();
     hint.textContent = `Saved ${a.download} (${Math.round(res.text.length / 1024)} KB).`;
   } catch (e) {
-    hint.textContent = /Receiving end does not exist|Could not establish/.test(e.message)
-      ? 'Please open a ServiceNow workspace tab (serviceportal.unibe.ch) and try again.'
-      : e.message;
+    hint.textContent = await connectionHint(e);
   }
 });
+
+// "Receiving end does not exist": no content script in the tab – either it isn't a ServiceNow tab, or
+// the tab was opened before the extension was (re)loaded and needs a reload
+async function connectionHint(e) {
+  if (!/Receiving end does not exist|Could not establish/.test(e.message)) return e.message;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab && /^https:\/\/serviceportal\.unibe\.ch\/now\//.test(tab.url || '')) {
+      return 'Please reload this ServiceNow tab (F5) – the extension was updated after the tab was opened.';
+    }
+  } catch (x) { /* no tab info */ }
+  return 'Please open a ServiceNow workspace tab (serviceportal.unibe.ch) and try again.';
+}
