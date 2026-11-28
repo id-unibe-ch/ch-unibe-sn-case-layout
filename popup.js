@@ -15,6 +15,7 @@ const typeInputs = () => [...typesBox.querySelectorAll('input')];
 function render(s) {
   $('theme').value = s.theme;
   $('boardButton').checked = !!s.boardButton;
+  $('makeover').checked = !!s.makeover;
   $('descriptionAtBottom').checked = !!s.descriptionAtBottom;
   $('showEmailTab').checked = !!s.showEmailTab;
   $('startTab').value = s.startTab === 'comments' ? 'comments' : 'work_notes';
@@ -46,7 +47,7 @@ function save() {
   if (filterEnabled && !postTypes.length) return; // don't save an empty filter
   let paneWidth = Math.round(Number($('paneWidth').value));
   if (!Number.isFinite(paneWidth) || paneWidth < 0) paneWidth = 0;
-  chrome.storage.sync.set({ theme: $('theme').value, boardButton: $('boardButton').checked, descriptionAtBottom: $('descriptionAtBottom').checked, showEmailTab: $('showEmailTab').checked, startTab: $('startTab').value, markCallerReplies: $('markCallerReplies').checked, plainHighlights: $('plainHighlights').checked, groupLists: $('groupLists').checked, paneWidth, filterEnabled, postTypes, enforcePrefs: $('enforcePrefs').checked, enforceEnglish: $('enforceEnglish').checked }, () => {
+  chrome.storage.sync.set({ theme: $('theme').value, boardButton: $('boardButton').checked, makeover: $('makeover').checked, descriptionAtBottom: $('descriptionAtBottom').checked, showEmailTab: $('showEmailTab').checked, startTab: $('startTab').value, markCallerReplies: $('markCallerReplies').checked, plainHighlights: $('plainHighlights').checked, groupLists: $('groupLists').checked, paneWidth, filterEnabled, postTypes, enforcePrefs: $('enforcePrefs').checked, enforceEnglish: $('enforceEnglish').checked }, () => {
     $('status').textContent = 'Saved';
     clearTimeout(timer);
     timer = setTimeout(() => { $('status').textContent = ''; }, 1500);

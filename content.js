@@ -73,6 +73,8 @@
     callerReplyAge: { green: 2, yellow: 10 },
     // Show ServiceNow's coloured value highlights in list cells as plain text
     plainHighlights: true,
+    // Modern layout (cards, segmented tabs, coloured activity, list chips) – with a Catppuccin theme
+    makeover: true,
     /*
      * Per table (see URL /now/sow/record/<table>/…):
      *   tabs:          additional tabs in the centre; per tab "sections" (headings as RegExp)
@@ -335,6 +337,9 @@
     // 6) Initial pane width and activity filter (once per record page)
     initPaneWidth(container);
     if (activity && activity.shadowRoot) initActivityFilter(activity);
+
+    // 7) Modern layout (make-over)
+    makeoverRecord(form, fsr, container, compose, activity);
   }
 
   // User settings from the popup (fallback: CFG defaults). The raw string doubles as a version
@@ -350,6 +355,7 @@
         showEmailTab: typeof c.showEmailTab === 'boolean' ? c.showEmailTab : CFG.showEmailTab,
         markCallerReplies: typeof c.markCallerReplies === 'boolean' ? c.markCallerReplies : CFG.markCallerReplies,
         plainHighlights: typeof c.plainHighlights === 'boolean' ? c.plainHighlights : CFG.plainHighlights,
+        makeover: typeof c.makeover === 'boolean' ? c.makeover : CFG.makeover,
         startTab: ['work_notes', 'comments'].includes(c.startTab) ? c.startTab : CFG.startTab,
         paneWidth: Number.isFinite(c.paneWidth) ? c.paneWidth : CFG.leftPaneWidth,
         filterEnabled: typeof c.filterEnabled === 'boolean' ? c.filterEnabled : CFG.activityFilter,
@@ -707,7 +713,7 @@
       .filter((b) => b.offsetParent !== null && b.getBoundingClientRect().width > 0);
     if (!visible.length) return;
     const o = options.getBoundingClientRect();
-    const left = Math.round(Math.max(...visible.map((b) => b.getBoundingClientRect().right)) - o.left + 24);
+    const left = Math.round(Math.max(...visible.map((b) => b.getBoundingClientRect().right)) - o.left + (makeoverPalette() ? 8 : 24));
     const top = Math.round(visible[0].getBoundingClientRect().top - o.top);
     if (bar.style.left !== left + 'px') bar.style.left = left + 'px';
     if (bar.style.top !== top + 'px') bar.style.top = top + 'px';
@@ -876,13 +882,20 @@
     let rule;
     try { rule = [...sheet.cssRules].find((r) => r.selectorText === ':root'); } catch (e) { return; }
     if (!rule) return;
-    const sig = `${name}:${rule.style.length}:${rule.cssText.length}`;
+    const mk = userConfig().makeover;
+    const sig = `${name}:${mk}:${rule.style.length}:${rule.cssText.length}`;
     if (sig === themeSig && document.getElementById(THEME_STYLE_ID)) return;
     themeSig = sig;
 
     const decl = [];
     for (const prop of rule.style) {
-      const m = rule.style.getPropertyValue(prop).trim().match(/^(\d+)\s*,\s*(\d+)\s*,\s*(\d+)$/);
+      const value = rule.style.getPropertyValue(prop).trim();
+      if (mk && /radius/.test(prop)) {
+        const r = makeoverRadius(prop, value);
+        if (r) decl.push(`${prop}:${r}`);
+        continue;
+      }
+      const m = value.match(/^(\d+)\s*,\s*(\d+)\s*,\s*(\d+)$/);
       if (!m) continue;
       decl.push(`${prop}:${themeValue(P, prop, [+m[1], +m[2], +m[3]]).join(',')}`);
     }
@@ -925,6 +938,185 @@
     if (name) buildTheme(name);
     themeEditorIframes(name);
   }
+
+  /* ---------- Make-over (modern layout) ----------
+   * With a Catppuccin theme and the "Modern layout" setting: rounder controls and cards (theme
+   * radius variables), form sections as cards, the compose area as a card with segmented tabs,
+   * activity entries as coloured cards (caller green, replies blue, work notes yellow), and chips /
+   * avatars in lists. Built on the workspace's real component structure (layout snapshots):
+   * now-record-form-section-column-layout (section.sn-section), now-activity-stream-compose-connected
+   * (section.input, now-tabs.input-switch), now-activity-stream-connected (journal-tile >
+   * article.sn-as-card), now-list (td.row-cell.<field>), now-content-tree (My lists).
+   */
+  const MAKEOVER_ID = 'ext-sowcl-makeover';
+  const makeoverPalette = () => (userConfig().makeover && currentTheme() ? PALETTES[currentTheme()] : null);
+  const rgba = (hex, a) => `rgba(${hex2rgb(hex).join(',')},${a})`;
+
+  // Controls 6px → 8px, cards and containers → 12px; pills, circles and squares stay
+  function makeoverRadius(prop, value) {
+    const px = value.match(/^(\d+(?:\.\d+)?)px$/);
+    if (!px) return null;
+    const v = Number(px[1]);
+    if (/card|container-card|modeless|modal|window|popover|menu-picker/.test(prop) && v >= 2 && v < 12) return '12px';
+    if (v >= 4 && v <= 6) return '8px';
+    return null;
+  }
+
+  // left and right pane of a record page: mantle background, so the cards stand out
+  const PANES_CSS = (P) => P ? `
+    .left-pane, .right-pane { background: ${P.mantle} !important; }
+    .divider-bar { background: ${P.mantle} !important; }
+  ` : '';
+
+  const FORM_CSS = (P) => P ? `
+    .sn-form-column-layout-container, .sn-form-column-layout { background: transparent !important; }
+    .sn-form-column-layout-sections { padding: 12px 12px 4px; }
+    section.sn-section {
+      background: ${P.base}; border: 1px solid ${P.surface0}; border-radius: 12px;
+      padding: 2px 14px 8px; margin: 0 0 12px !important;
+    }
+    section.sn-section .sn-section-header { background: transparent !important; border: 0 !important; }
+    section.sn-section .accordion-title {
+      font-size: 12px !important; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: ${P.subtext1};
+    }
+  ` : '';
+
+  const COMPOSE_MAKEOVER_CSS = (P) => P ? `
+    .compose-container { background: transparent !important; padding: 12px 12px 0; }
+    .compose-container section.input {
+      background: ${P.base}; border: 1px solid ${P.surface0}; border-radius: 12px; padding: 10px 14px 12px;
+    }
+    .ext-sowcl-tabs { background: ${P.mantle}; padding: 3px; border-radius: 10px; gap: 4px !important; }
+    .ext-sowcl-tab { height: 30px !important; padding: 0 14px !important; border-radius: 8px; font-size: 14px !important; color: ${P.subtext1} !important; }
+    .ext-sowcl-tab:hover { color: ${P.text} !important; }
+    .ext-sowcl-tab.is-active { background: ${P.surface0}; color: ${P.text} !important; font-weight: 700; }
+    .ext-sowcl-tab.is-active::after { display: none; }
+  ` : '';
+
+  // native compose tabs (now-tabs.input-switch) as a segmented control
+  const TABS_MAKEOVER_CSS = (P) => P ? `
+    .now-tab-list { background: ${P.mantle}; padding: 3px; border-radius: 10px; column-gap: 4px !important; width: max-content; }
+    button.now-tab { height: 30px; padding: 0 14px !important; border-radius: 8px; color: ${P.subtext1}; }
+    button.now-tab.is-selected { background: ${P.surface0}; color: ${P.text} !important; font-weight: 700; }
+    button.now-tab::after, button.now-tab.is-selected::after { display: none !important; }
+    :host(.ext-sowcl-active) .now-tab.is-selected { background: transparent; font-weight: 400; }
+  ` : '';
+
+  const ACTIVITY_MAKEOVER_CSS = (P) => P ? `
+    .sn-as, .sn-as section.sticky, .sn-as .as-header { background: ${P.mantle} !important; }
+    .activities-container { padding: 0 12px; }
+    .ext-sowcl-desc { margin: 4px 12px 16px; border-radius: 12px; background: ${rgba(P.green, P.dark ? 0.12 : 0.1)}; border-color: ${rgba(P.green, 0.4)}; box-shadow: none; }
+    .ext-sowcl-desc > header { border-bottom-color: ${rgba(P.green, 0.3)}; }
+  ` : '';
+
+  // one activity entry (journal-tile shadow root); the kind is set on the host (data-sncl-kind)
+  const CARD_CSS = (P) => {
+    if (!P) return '';
+    const kind = (k, c, a) => `
+      :host([data-sncl-kind="${k}"]) article.sn-as-card { background: ${rgba(c, a)} !important; border-color: ${rgba(c, 0.45)} !important; }`;
+    return `
+      article.sn-as-card {
+        background: ${P.base} !important; border: 1px solid ${P.surface0} !important; border-radius: 12px !important;
+        overflow: hidden; box-shadow: none !important;
+      }
+      header.sn-as-card-header { background: transparent !important; border: 0 !important; }
+      ${kind('caller', P.green, P.dark ? 0.12 : 0.1)}
+      ${kind('reply', P.blue, P.dark ? 0.1 : 0.08)}
+      ${kind('note', P.yellow, P.dark ? 0.1 : 0.12)}
+    `;
+  };
+
+  // Kind of each activity entry: work note (yellow card) · caller (author = caller of the ticket) ·
+  // reply (other customer-visible comment); other entries (field changes, emails …) stay neutral
+  function markActivity(asr, callerName) {
+    asr.querySelectorAll('journal-tile').forEach((tile) => {
+      const sr = tile.shadowRoot;
+      if (!sr) return;
+      const P = makeoverPalette();
+      ensureStyle(sr, CARD_CSS(P), MAKEOVER_ID);
+      const card = sr.querySelector('article.sn-as-card');
+      if (!card) return;
+      let kind = '';
+      if (P) {
+        const title = ((sr.querySelector('.title-text') || {}).textContent || '').trim();
+        const meta = ((sr.querySelector('.sn-as-card-header-bottom .meta') || {}).textContent || '').trim();
+        if (card.classList.contains('color-variant-yellow') || /work notes/i.test(meta)) kind = 'note';
+        else if (callerName && title === callerName) kind = 'caller';
+        else if (/additional comments|reply/i.test(meta)) kind = 'reply';
+      }
+      if ((tile.getAttribute('data-sncl-kind') || '') !== kind) {
+        if (kind) tile.setAttribute('data-sncl-kind', kind); else tile.removeAttribute('data-sncl-kind');
+      }
+    });
+  }
+
+  function makeoverRecord(form, fsr, container, compose, activity) {
+    const P = makeoverPalette();
+    ensureStyle(fsr, FORM_CSS(P), MAKEOVER_ID);
+    if (container.shadowRoot) ensureStyle(container.shadowRoot, PANES_CSS(P), MAKEOVER_ID);
+    if (compose && compose.shadowRoot) {
+      ensureStyle(compose.shadowRoot, COMPOSE_MAKEOVER_CSS(P), MAKEOVER_ID);
+      const tabs = compose.shadowRoot.querySelector('.input-options now-tabs');
+      if (tabs && tabs.shadowRoot) ensureStyle(tabs.shadowRoot, TABS_MAKEOVER_CSS(P), MAKEOVER_ID);
+    }
+    if (activity && activity.shadowRoot) {
+      ensureStyle(activity.shadowRoot, ACTIVITY_MAKEOVER_CSS(P), MAKEOVER_ID);
+      const caller = ['caller_id', 'u_affected_user', 'contact']
+        .map((n) => fsr.querySelector(`[name="${n}"]`)).find((f) => f && f.displayValue);
+      markActivity(activity.shadowRoot, caller ? String(caller.displayValue).trim() : '');
+    }
+  }
+
+  // Lists: chips for priority and state, initials before people, group rows and hover
+  const LIST_MAKEOVER_CSS = (P) => {
+    if (!P) return '';
+    const prio = (n, bg, fg) => `.now-list-table td.row-cell.priority[data-sncl-prio="${n}"] .cell-content.choice-cell-content { background: ${bg}; color: ${fg}; }`;
+    return `
+      th.header-cell { background: ${P.mantle} !important; }
+      tr.grouped-row > td { background: ${rgba(P.surface0, 0.45)} !important; font-weight: 700; }
+      tr.now-list-table-row:hover > td { background-color: ${rgba(P.surface0, 0.35)}; }
+      .now-list-table td.row-cell.priority .cell-content.choice-cell-content,
+      .now-list-table td.row-cell.state .cell-content.choice-cell-content {
+        display: inline-block !important; width: auto !important; padding: 1px 8px !important; border-radius: 6px;
+        font-size: 12px; font-weight: 700; line-height: 1.5; background: ${P.surface0}; color: ${P.subtext1};
+      }
+      .now-list-table td.row-cell.state .cell-content.choice-cell-content { border-radius: 999px; font-weight: 400; color: ${P.text}; }
+      ${prio(1, P.red, P.onAccent)}
+      ${prio(2, rgba(P.peach, 0.3), P.text)}
+      ${prio(3, rgba(P.yellow, 0.3), P.text)}
+      a.person-cell-link[data-sncl-initials]::before {
+        content: attr(data-sncl-initials); display: inline-flex; align-items: center; justify-content: center;
+        width: 24px; height: 24px; margin-right: 8px; border-radius: 50%; vertical-align: middle;
+        background: ${P.surface0}; color: ${P.text}; font-size: 10px; font-weight: 700; text-decoration: none;
+      }
+    `;
+  };
+
+  // "Lastname, Firstname (Org)" → "FL"
+  function initials(name) {
+    const clean = String(name).replace(/\([^)]*\)/g, '').trim();
+    const parts = clean.includes(',') ? clean.split(',').map((x) => x.trim()).reverse() : clean.split(/\s+/);
+    return parts.filter(Boolean).slice(0, 2).map((x) => x[0]).join('').toUpperCase();
+  }
+
+  function makeoverList(list) {
+    const P = makeoverPalette();
+    if (!P) return;
+    list.shadowRoot.querySelectorAll('td.row-cell.priority').forEach((td) => {
+      const m = (td.textContent || '').trim().match(/^(\d)/);
+      const v = m ? m[1] : '';
+      if ((td.getAttribute('data-sncl-prio') || '') !== v) td.setAttribute('data-sncl-prio', v);
+    });
+    list.shadowRoot.querySelectorAll('a.person-cell-link').forEach((a) => {
+      const v = initials(a.textContent || '');
+      if (v && a.getAttribute('data-sncl-initials') !== v) a.setAttribute('data-sncl-initials', v);
+    });
+  }
+
+  const LIST_MENU_MAKEOVER_CSS = (P) => P ? `
+    .now-content-tree-node { border-radius: 8px; }
+    li[aria-selected="true"] > .now-content-tree-node { background: ${rgba(P.mauve, 0.18)} !important; font-weight: 700; }
+  ` : '';
 
   /* ---------- Lists ---------- */
 
@@ -1052,10 +1244,14 @@
     return false;
   }
 
+  // our own chips (make-over: priority / state) are not ServiceNow highlights
+  const OWN_CHIPS = 'td.row-cell.priority > .row-cell-content > .choice-cell-content, td.row-cell.state > .row-cell-content > .choice-cell-content';
+
   function plainHighlights(list) {
     list.shadowRoot.querySelectorAll('td.row-cell').forEach((td) => {
       deepQueryAll('*', td).forEach((el) => {
         if ((el.__sowclPlain || 0) >= 3) return;
+        if (el.matches && el.matches(OWN_CHIPS)) { el.__sowclPlain = 3; return; }
         el.__sowclPlain = (el.__sowclPlain || 0) + 1;
         const cs = getComputedStyle(el);
         if (isTransparent(cs.backgroundColor) || !(parseFloat(cs.borderTopLeftRadius) > 0) || inSkipped(el, td)) return;
@@ -1078,6 +1274,8 @@
       if (!l.shadowRoot) return;
       if (CFG.expandGroups) expandGroups(l);
       ensureStyle(l.shadowRoot, LIST_CSS + CALLER_REPLY_CSS(cfg.markCallerReplies ? markCallerReplies(l) : []));
+      ensureStyle(l.shadowRoot, LIST_MAKEOVER_CSS(makeoverPalette()), MAKEOVER_ID);
+      makeoverList(l);
       if (cfg.plainHighlights) plainHighlights(l);
     });
   }
@@ -1111,6 +1309,7 @@
       const mine = sr && sr.getElementById('my_lists'); // "Created by me"
       if (!mine) return;
       ensureStyle(sr, LIST_MENU_CSS, LIST_MENU_STYLE_ID);
+      ensureStyle(sr, LIST_MENU_MAKEOVER_CSS(makeoverPalette()), MAKEOVER_ID);
       let prev = null;
       mine.querySelectorAll('li[role="treeitem"]').forEach((li) => {
         // only "SN: " lists get a category; other lists are skipped and don't break a category

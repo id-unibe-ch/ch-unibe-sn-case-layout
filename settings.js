@@ -2,6 +2,7 @@
 const SNCL_DEFAULTS = {
   theme: 'macchiato', // 'macchiato' (dark) | 'latte' (light) | 'servicenow' (no own theme)
   boardButton: true,
+  makeover: true,
   descriptionAtBottom: true,
   showEmailTab: false,
   startTab: 'work_notes',

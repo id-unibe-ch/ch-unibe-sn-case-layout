@@ -130,6 +130,15 @@ or **Latte** (light). *ServiceNow default* keeps ServiceNow's own colours; the t
 uses Latte. Classic UI pages (`/now/nav/ui/classic/…`) always keep ServiceNow's own theme, because
 they don't render correctly otherwise.
 
+**Modern layout** (on by default, with a Catppuccin theme) goes beyond the colours:
+
+- rounder buttons, fields (8 px) and cards (12 px) throughout the workspace
+- tickets: form sections as cards, the compose area as a card with the tabs as a segmented control,
+  activity entries as coloured cards – caller green, replies to the customer blue, work notes yellow
+  (the caller is recognised by name)
+- lists: priority as coloured chips, state as a pill, initials before people, shaded group rows,
+  row hover; *My lists* entries rounded with the selected list highlighted
+
 ## Settings
 
 Click the extension icon to open the settings.
@@ -137,6 +146,7 @@ Click the extension icon to open the settings.
 | Setting | Default | Description |
 |---|---|---|
 | Theme | Catppuccin Macchiato | Colours of the workspace: Macchiato (dark), Latte (light) or ServiceNow default. |
+| Modern layout | on | Cards, segmented tabs, coloured activity and list chips (see [Themes](#themes)). |
 | Board button in the navigation bar | on | Board icon in the navigation bar on the left (the board also opens with Alt+Shift+K). |
 | Plain text instead of ServiceNow highlights | on | Shows ServiceNow's coloured boxes in list cells as normal text (see [Lists](#lists)). |
 | Customer request at bottom | on | Position of the original request in the activity stream (off = top). |
