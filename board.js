@@ -8,7 +8,7 @@
  *   Waiting      assigned to me, on hold / awaiting               → drop: asks for state, hold reason, reply
  *   Done         assigned to me, resolved / closed (last 1–14 days) → drop: asks for state, code and notes
  * A click on a card shows a preview with the latest message on the right; a double click (or "Open
- * ticket") opens the ticket. Pinned cards stay at the top of their column.
+ * ticket") opens the ticket. Pinned cards stay at the top of their column until they are done.
  *
  * Opened with the board icon in the workspace's navigation bar, Alt+Shift+K or from the extension popup.
  * Colours: Catppuccin (palette.js) – Macchiato with the dark theme, Latte otherwise.
@@ -233,7 +233,19 @@
     } catch (e) {
       console.warn('[SN Case Layout] board: journal could not be read, using the ticket fields:', e);
     }
-    return lastMessageFromRecord(t);
+    return (await lastMessageFromRecord(t)) || request(t);
+  }
+
+  // No messages yet (e.g. a new ticket): the customer's request instead
+  async function request(t) {
+    try {
+      const r = await api(`/api/now/table/${t.table}/${t.id}?sysparm_fields=u_description_html,description,opened_at,sys_created_on`);
+      const text = htmlToText((r && (r.u_description_html || r.description)) || '');
+      if (!text) return null;
+      return { kind: 'request', name: t.caller, user: t.callerUser, text, at: utc(r.opened_at || r.sys_created_on) };
+    } catch (e) {
+      return null;
+    }
   }
 
   // Full names of users (journal entries only carry the user name)
@@ -701,7 +713,7 @@
       p.title = t.priorityLabel;
       top.appendChild(p);
     }
-    top.appendChild(pinButton(t, 'pin'));
+    if (columnOf(t) !== 'done') top.appendChild(pinButton(t, 'pin'));
     const meta = el('div', 'meta', [t.caller, t.group].filter(Boolean).join(' · '));
     meta.title = meta.textContent;
     const foot = el('div', 'foot');
@@ -764,9 +776,15 @@
     x.innerHTML = CLOSE_ICON;
     x.setAttribute('aria-label', 'Close preview');
     x.addEventListener('click', () => select(null));
-    const pin = pinButton(t, 'pinbtn');
-    pin.append(document.createTextNode(S.pins.has(t.id) ? 'Pinned' : 'Pin'));
-    head.append(bubble(t.table), el('span', 'num', t.number), pin, x);
+    head.append(bubble(t.table), el('span', 'num', t.number));
+    if (columnOf(t) !== 'done') {
+      const pin = pinButton(t, 'pinbtn');
+      pin.append(document.createTextNode(S.pins.has(t.id) ? 'Pinned' : 'Pin'));
+      head.appendChild(pin);
+    } else {
+      x.style.marginLeft = 'auto';
+    }
+    head.appendChild(x);
     const dl = el('dl');
     [['Caller', t.caller], ['Group', t.group], ['Assigned to', t.assigneeName || 'Unassigned'], ['State', t.stateLabel],
       ['Priority', t.priorityLabel], ['Updated', ago(t.updated)]].forEach(([k, v]) => {
@@ -791,8 +809,9 @@
       box.textContent = '';
       if (!c) { box.append(el('span', 'by', 'No messages yet')); return; }
       const who = messageAuthor(t, c);
-      const label = c.kind === 'note' ? 'Work note' : who === 'caller' ? 'Reply from caller' : who === 'me' ? 'Your reply' : 'Reply to customer';
-      box.className = `comment -${c.kind === 'note' ? 'note' : who === 'caller' ? 'caller' : 'reply'}`;
+      const label = c.kind === 'request' ? 'Customer request' : c.kind === 'note' ? 'Work note'
+        : who === 'caller' ? 'Reply from caller' : who === 'me' ? 'Your reply' : 'Reply to customer';
+      box.className = `comment -${c.kind === 'note' ? 'note' : c.kind === 'request' || who === 'caller' ? 'caller' : 'reply'}`;
       box.append(el('span', 'by', [label, c.name, ago(c.at)].filter(Boolean).join(' · ')), el('div', 'txt', c.text || '–'));
     };
     if (comment !== undefined) show(comment);
@@ -849,12 +868,11 @@
     }));
     await markReplied(all);
     S.tickets = all;
-    // forget pins of tickets that are no longer on the board (only after a complete load)
-    if (!failed.length) {
-      const shown = new Set(all.filter((t) => columnOf(t)).map((t) => t.id));
-      const keep = [...S.pins].filter((id) => shown.has(id));
-      if (keep.length !== S.pins.size) { S.pins = new Set(keep); store('pins', keep); }
-    }
+    // pins are released when a ticket is done, and forgotten when it is no longer on the board
+    // (the latter only after a complete load)
+    const colOf = new Map(all.map((t) => [t.id, columnOf(t)]));
+    const keep = [...S.pins].filter((id) => colOf.get(id) !== 'done' && (colOf.get(id) || (failed.length && !colOf.has(id))));
+    if (keep.length !== S.pins.size) { S.pins = new Set(keep); store('pins', keep); }
     S.loading = false;
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     if (failed.length) status(`Could not load: ${failed.join(', ')} · ${time}`, true);
