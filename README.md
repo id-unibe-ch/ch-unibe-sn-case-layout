@@ -1,8 +1,8 @@
 # SN Case Layout (IDCI)
 
 A Chrome extension for the University of Bern ServiceNow **Service Operations Workspace**
-(`serviceportal.unibe.ch`). It gives tickets a cleaner layout, adds a few time-saving helpers and
-an optional dark theme.
+(`serviceportal.unibe.ch`). It gives tickets a cleaner layout, adds a ticket board and a few
+time-saving helpers, and its own Catppuccin colour themes (light and dark).
 
 **Install:** [SN Case Layout (IDCI) in the Chrome Web Store](https://chromewebstore.google.com/detail/sn-case-layout-idci/hapjgjpceoadbbjcjojdlifecmekhnig)
 
@@ -71,10 +71,37 @@ under *Lists → My lists → Created by me*. They are named `SN: …` and shown
 - **Remove SN: lists** deletes all of your lists whose name starts with `SN: ` (click twice to
   confirm). Your own lists are not touched.
 
-### Dark theme
+- **New tickets** – while a ticket has not been saved yet, the layout is not applied, so all fields
+  (description, comments, work notes, …) stay in the form. After saving, the ticket gets the layout.
 
-An optional dark theme for the workspace. Classic UI pages (`/now/nav/ui/classic/…`) always use
-the light theme, because they don't render correctly in dark mode.
+### Ticket board
+
+A Kanban board with your tickets (Incidents, UniBe Cases, ID Tasks). Open it with the **Board**
+button bottom right, **Alt+Shift+K** or **Open board** in the extension's settings.
+
+| Column | Shows | Dropping a card here … |
+|---|---|---|
+| **Backlog** | Unassigned tickets in your groups | unassigns the ticket |
+| **To-Do** | Assigned to you, not answered yet | assigns it to you (state *New*) |
+| **In Progress** | Assigned to you, in progress – or already answered by you | sets the state to *In Progress* |
+| **Waiting** | Assigned to you, on hold / awaiting | asks for the state, the on hold reason and an optional reply to the customer |
+| **Done** | Assigned to you, resolved or closed in the last 30 days | asks for the state, resolution code and resolution notes |
+
+- The coloured bubbles show the ticket type; click them in the header to hide or show a type.
+  The filter field searches number, title, caller and group.
+- Green cards: the caller acted last – the bar shows how long they have been waiting (same colours
+  as in the lists).
+- **Click** a card for a preview with the latest customer-visible comment, **double-click** (or
+  *Open ticket*) to open it, **Ctrl/Cmd+click** for a new tab.
+- The board refreshes every minute while it is open. Changes go through your own ServiceNow
+  session – if ServiceNow refuses one (e.g. a business rule), you get a message and the card stays.
+
+### Themes
+
+The workspace uses the [Catppuccin](https://catppuccin.com) colours: **Macchiato** (dark, default)
+or **Latte** (light). *ServiceNow default* keeps ServiceNow's own colours; the ticket board then
+uses Latte. Classic UI pages (`/now/nav/ui/classic/…`) always keep ServiceNow's own theme, because
+they don't render correctly otherwise.
 
 ## Settings
 
@@ -82,7 +109,8 @@ Click the extension icon to open the settings.
 
 | Setting | Default | Description |
 |---|---|---|
-| Dark theme | on | Dark colours for the workspace. |
+| Theme | Catppuccin Macchiato | Colours of the workspace: Macchiato (dark), Latte (light) or ServiceNow default. |
+| Show board button | on | The **Board** button bottom right (the board also opens with Alt+Shift+K). |
 | Customer request at bottom | on | Position of the original request in the activity stream (off = top). |
 | Show Email tab | off | Shows the email composer next to Work notes / Reply to customer. |
 | Start in tab | Work notes | Tab selected when a ticket opens. |
@@ -116,11 +144,16 @@ After a change you'll see a notice – click **Reload**.
   the language is *English* (or turn on the two options under *Workspace preferences*).
 - **"Please open a ServiceNow workspace tab…" when importing lists** – the import runs in the
   active tab. Switch to a `serviceportal.unibe.ch` tab and open the settings again.
-- **A classic UI page looks wrong** – classic pages always use the light theme; reload the page if
+- **A field is missing on a new ticket** – the layout is only applied once a ticket is saved; reload
+  the page if a new ticket still misses fields.
+- **The board says "Could not load: …"** – you have no read access to that ticket type; the other
+  types are still shown.
+- **A classic UI page looks wrong** – classic pages always use ServiceNow's own theme; reload the page if
   it was opened before the extension was updated.
 
 ## Privacy
 
 The extension only runs on `https://serviceportal.unibe.ch/now/*`. It talks to ServiceNow with your
-own session (to read ticket flags, set your preferences, create your lists and assign tickets) and
-stores your settings in Chrome sync storage. No data is sent anywhere else.
+own session (to read ticket flags, set your preferences, create your lists, assign tickets and to
+show and update your tickets on the board) and stores your settings in Chrome sync storage. No data
+is sent anywhere else.

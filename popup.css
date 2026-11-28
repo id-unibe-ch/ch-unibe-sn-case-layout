@@ -1,6 +1,7 @@
 :root {
-  --bg: #083344; --panel: #0b3f52; --line: #155e75; --text: #ecfeff; --muted: #a5f3fc;
-  --accent: #22d3ee; --accent-strong: #0891b2; --warn: #fcd34d;
+  /* Catppuccin Macchiato */
+  --bg: #1e2030; --panel: #24273a; --line: #494d64; --text: #cad3f5; --muted: #b8c0e0;
+  --accent: #c6a0f6; --accent-strong: #8839ef; --warn: #eed49f;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }

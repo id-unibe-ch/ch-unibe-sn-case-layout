@@ -13,7 +13,8 @@ SNCL_POST_TYPES.forEach((t) => {
 const typeInputs = () => [...typesBox.querySelectorAll('input')];
 
 function render(s) {
-  $('dark').checked = !!s.dark;
+  $('theme').value = s.theme;
+  $('boardButton').checked = !!s.boardButton;
   $('descriptionAtBottom').checked = !!s.descriptionAtBottom;
   $('showEmailTab').checked = !!s.showEmailTab;
   $('startTab').value = s.startTab === 'comments' ? 'comments' : 'work_notes';
@@ -44,7 +45,7 @@ function save() {
   if (filterEnabled && !postTypes.length) return; // don't save an empty filter
   let paneWidth = Math.round(Number($('paneWidth').value));
   if (!Number.isFinite(paneWidth) || paneWidth < 0) paneWidth = 0;
-  chrome.storage.sync.set({ dark: $('dark').checked, descriptionAtBottom: $('descriptionAtBottom').checked, showEmailTab: $('showEmailTab').checked, startTab: $('startTab').value, markCallerReplies: $('markCallerReplies').checked, groupLists: $('groupLists').checked, paneWidth, filterEnabled, postTypes, enforcePrefs: $('enforcePrefs').checked, enforceEnglish: $('enforceEnglish').checked }, () => {
+  chrome.storage.sync.set({ theme: $('theme').value, boardButton: $('boardButton').checked, descriptionAtBottom: $('descriptionAtBottom').checked, showEmailTab: $('showEmailTab').checked, startTab: $('startTab').value, markCallerReplies: $('markCallerReplies').checked, groupLists: $('groupLists').checked, paneWidth, filterEnabled, postTypes, enforcePrefs: $('enforcePrefs').checked, enforceEnglish: $('enforceEnglish').checked }, () => {
     $('status').textContent = 'Saved';
     clearTimeout(timer);
     timer = setTimeout(() => { $('status').textContent = ''; }, 1500);
@@ -55,7 +56,27 @@ document.addEventListener('change', save);
 $('paneWidth').addEventListener('input', () => { clearTimeout(save.t); save.t = setTimeout(save, 400); });
 $('reset').addEventListener('click', () => { render(SNCL_DEFAULTS); save(); });
 
-chrome.storage.sync.get(SNCL_DEFAULTS, render);
+chrome.storage.sync.get(SNCL_STORAGE_QUERY, (s) => {
+  const settings = snclSettings(s);
+  render(settings);
+  // settings from before 1.12: store the theme, drop the old "dark" flag
+  if (s.theme == null) chrome.storage.sync.set({ theme: settings.theme }, () => chrome.storage.sync.remove('dark'));
+});
+
+// ---- Ticket board ----
+$('openBoard').addEventListener('click', async () => {
+  const hint = $('boardHint');
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'sncl:open-board' });
+    if (!res || !res.ok) throw new Error((res && res.error) || 'No answer');
+    window.close();
+  } catch (e) {
+    hint.textContent = /Receiving end does not exist|Could not establish/.test(e.message)
+      ? 'Please open a ServiceNow workspace tab (serviceportal.unibe.ch) and try again.'
+      : e.message;
+  }
+});
 
 // ---- Predefined lists ----
 const listsBox = $('lists');

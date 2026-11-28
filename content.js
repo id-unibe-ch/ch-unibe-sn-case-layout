@@ -11,7 +11,8 @@
  *    groups expanded; imported lists shown under category headings in the Lists sidebar
  *  - Keep the required workspace preferences (ribbon, sidebar, activity expansion, lazy loading)
  *    and optionally the English UI language
- *  - Optional dark theme (popup setting; never on classic UI pages)
+ *  - Optional Catppuccin theme, Latte (light) or Macchiato (dark) (popup setting; never on classic UI pages)
+ *  - New records (not saved yet) are left untouched, so every field stays available
  *
  * Runs in the MAIN world (access to component properties such as .value / .table).
  */
@@ -241,7 +242,7 @@
     .ext-sowcl-desc > .body img { max-width: 100%; height: auto; }
     .ext-sowcl-desc > .body table { border-collapse: collapse; max-width: 100%; }
     .ext-sowcl-desc > .body .empty { color: rgb(var(--now-color_text--tertiary, 110, 118, 122)); font-style: italic; }
-    :host-context(html[data-sowcl-dark]) .ext-sowcl-desc > .body * { color: inherit !important; background-color: transparent !important; }
+    :host-context(html[data-sowcl-theme]) .ext-sowcl-desc > .body * { color: inherit !important; background-color: transparent !important; }
   `;
 
 
@@ -267,9 +268,32 @@
       (l.tabs || []).some((t) => (t.sections || []).some((re) => titles.some((ti) => re.test(ti))))) || null;
   }
 
+  // A record that has not been saved yet (sys_id "-1…", e.g. /record/<table>/-1_uid_1/…) has no
+  // activity stream and no compose area – the hidden and moved fields would be unreachable there
+  function isNewRecord(form) {
+    if (typeof form.sysId === 'string' && form.sysId) return form.sysId.startsWith('-1');
+    return !!form.offsetParent && /\/record\/[^/]+\/-1(?:[_/]|$)/.test(location.pathname);
+  }
+
+  // Show fields again that were hidden on this form before (e.g. the form element is reused)
+  function restoreForm(fsr) {
+    fsr.querySelectorAll(FIELD_SEL).forEach((el) => {
+      if (el.__sowclHidden) { el.__sowclHidden = false; el.style.removeProperty('display'); }
+    });
+    fsr.querySelectorAll('.sn-section-form-row').forEach((row) => {
+      if (row.__sowclTouched) { row.__sowclTouched = false; row.style.removeProperty('min-height'); }
+    });
+    fsr.querySelectorAll('.sn-section-form-row, section.sn-section').forEach((n) => { if (n.__sowclHiddenByUs) setHidden(n, false); });
+  }
+
   function processForm(form) {
     const fsr = form.shadowRoot;
     if (!fsr || !fsr.querySelector('.sn-form-column-layout-sections')) return;
+    if (isNewRecord(form)) {
+      if (!form.__sowclNew) { form.__sowclNew = true; restoreForm(fsr); }
+      return;
+    }
+    form.__sowclNew = false;
     const layout = resolveLayout(form) || { tabs: [] };
 
     const container =
@@ -284,6 +308,7 @@
       if (!el) return;
       const row = el.closest('.sn-section-form-row');
       if (row) row.__sowclTouched = true;
+      el.__sowclHidden = true;
       if (el.style.display !== 'none') el.style.setProperty('display', 'none', 'important');
     });
 
@@ -380,6 +405,7 @@
   }
 
   function setHidden(el, hidden) {
+    el.__sowclHiddenByUs = hidden;
     const is = el.style.display === 'none';
     if (hidden && !is) el.style.setProperty('display', 'none', 'important');
     else if (!hidden && is) el.style.removeProperty('display');
@@ -714,16 +740,28 @@
     });
   }
 
-  /* ---------- Dark theme ----------
+  /* ---------- Theme (Catppuccin) ----------
    * Next Experience defines all colours as RGB-triplet variables on :root (style#global-theme).
-   * They apply across all shadow DOMs. For the dark theme, neutral colours are inverted in
-   * lightness; accent and chrome colours are mapped to the Tailwind "cyan" palette.
-   * Status colours (ok/warning/critical) remain unchanged.
-   * Active as soon as <html data-sowcl-dark> is set (toggled via the extension icon).
+   * They apply across all shadow DOMs. Our themes replace them with a Catppuccin palette
+   * (palette.js – Latte = light, Macchiato = dark):
+   *  - neutral colours follow the palette's neutral ramp by lightness: white → Base, light greys →
+   *    Mantle / Crust / Surface, mid greys → Overlay, dark greys → Subtext / Text
+   *  - ServiceNow's brand colours (green/teal/blue buttons, links, selections) → Mauve
+   *  - other colours (status, charts, tags) → the Catppuccin colour of the nearest hue,
+   *    very light ones as a tint of it
+   *  - chrome (header, workspace tabs, left navigation) → Crust / Mantle with Text
+   * Active while <html data-sowcl-theme="latte|macchiato"> is set (popup setting; bridge.js never
+   * sets it on classic UI pages).
    */
-  const DARK_EXCLUDE = /chrome|unified-nav|polaris-header|navigator|toolbar-nav|canvas-toolbar/;
-  const DARK_STYLE_ID = 'ext-sowcl-dark';
-  let darkSig = '';
+  const PALETTES = window.SNCL_PALETTES || {};
+  const CHROME_VARS = /chrome|unified-nav|polaris-header|navigator|toolbar-nav|canvas-toolbar/;
+  const THEME_STYLE_ID = 'ext-sowcl-theme';
+  let themeSig = '';
+
+  const currentTheme = () => {
+    const name = document.documentElement.getAttribute('data-sowcl-theme');
+    return PALETTES[name] ? name : null;
+  };
 
   function rgb2hsl(r, g, b) {
     r /= 255; g /= 255; b /= 255;
@@ -739,41 +777,58 @@
     return [h, s, l];
   }
 
-  function hsl2rgb(h, s, l) {
-    if (!s) { const v = Math.round(l * 255); return [v, v, v]; }
-    const q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
-    const f = (t) => {
-      if (t < 0) t += 1;
-      if (t > 1) t -= 1;
-      return t < 1 / 6 ? p + (q - p) * 6 * t : t < 1 / 2 ? q : t < 2 / 3 ? p + (q - p) * (2 / 3 - t) * 6 : p;
-    };
-    return [f(h + 1 / 3), f(h), f(h - 1 / 3)].map((x) => Math.round(x * 255));
+  const hex2rgb = (hex) => {
+    const n = parseInt(hex.slice(1), 16);
+    return [n >> 16, (n >> 8) & 255, n & 255];
+  };
+  // t = 0 → a, t = 1 → b
+  const mixRgb = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+
+  // Lightness in the Coral theme → neutral of the palette (interpolated between the steps)
+  const RAMP = [[1, 'base'], [0.965, 'mantle'], [0.93, 'crust'], [0.86, 'surface0'], [0.8, 'surface1'],
+    [0.73, 'surface2'], [0.64, 'overlay0'], [0.56, 'overlay1'], [0.48, 'overlay2'], [0.4, 'subtext0'],
+    [0.3, 'subtext1'], [0.12, 'text']];
+
+  function neutralColor(P, l) {
+    for (let i = 1; i < RAMP.length; i++) {
+      const [hi, upper] = RAMP[i - 1];
+      const [lo, lower] = RAMP[i];
+      if (l >= lo) return mixRgb(hex2rgb(P[lower]), hex2rgb(P[upper]), (l - lo) / (hi - lo));
+    }
+    return hex2rgb(P.text);
   }
 
-  // Tailwind CSS – "cyan" colour palette
-  const CYAN = {
-    50: '236,254,255', 100: '207,250,254', 200: '165,243,252', 300: '103,232,249', 400: '34,211,238',
-    500: '6,182,212', 600: '8,145,178', 700: '14,116,144', 800: '21,94,117', 900: '22,78,99', 950: '8,51,68',
-  };
-  // Status/data colours keep their meaning (green = ok, red = critical …)
+  // Catppuccin accent closest in hue (the hues come from the palette itself)
+  const ACCENTS = ['red', 'peach', 'yellow', 'green', 'teal', 'sky', 'blue', 'mauve', 'pink'];
+  function nearestAccent(P, hue) {
+    let best = 'mauve', dist = 361;
+    ACCENTS.forEach((k) => {
+      const d = Math.abs(rgb2hsl(...hex2rgb(P[k]))[0] * 360 - hue);
+      const dd = Math.min(d, 360 - d);
+      if (dd < dist) { dist = dd; best = k; }
+    });
+    return best;
+  }
+
+  // Status/data colours keep their meaning (green = ok, red = critical …) – nearest hue instead of Mauve
   const STATUS = /positive|success|warning|critical|alert|moderate|destructive|error|info|presence|grouped|high|low|chart|viz|visuali|avatar|tag|badge|highlight/;
-  // Fixed mapping for the "chrome" areas (header, workspace tabs, left navigation)
+  // Chrome variables with a fixed palette colour (some are not defined in the theme at all)
   const CHROME_FIXED = {
-    '--now-unified-nav_header--background-color': CYAN[950],
-    '--now-color_chrome--brand-10': CYAN[950],
-    '--now-navigation-page_tabs_container--primary--background-color': CYAN[900],
-    '--now-toolbar-nav--background-color-start': CYAN[950],
-    '--now-toolbar-nav--background-color-middle': CYAN[950],
-    '--now-toolbar-nav--background-color-end': CYAN[900],
-    // left navigation bar (not defined in the theme, would otherwise fall back to inverted neutrals)
-    '--now-canvas-toolbar-button--color': CYAN[200],
-    '--now-canvas-toolbar-button--color--focus': CYAN[50],
-    '--now-canvas-toolbar-button--background-color--hover': CYAN[800],
-    '--now-canvas-toolbar-button--background-color--active': CYAN[700],
-    '--now-canvas-toolbar-button--border-color--active': CYAN[300],
-    '--now-canvas-toolbar-overflow-menu-background-color--hover': CYAN[800],
-    '--now-canvas-toolbar-overflow-item--background-color--active': CYAN[700],
-    '--now-canvas-toolbar-overflow-item--color--active': CYAN[50],
+    '--now-unified-nav_header--background-color': 'crust',
+    '--now-color_chrome--brand-10': 'crust',
+    '--now-navigation-page_tabs_container--primary--background-color': 'mantle',
+    '--now-toolbar-nav--background-color-start': 'crust',
+    '--now-toolbar-nav--background-color-middle': 'crust',
+    '--now-toolbar-nav--background-color-end': 'mantle',
+    // left navigation bar
+    '--now-canvas-toolbar-button--color': 'subtext0',
+    '--now-canvas-toolbar-button--color--focus': 'text',
+    '--now-canvas-toolbar-button--background-color--hover': 'surface0',
+    '--now-canvas-toolbar-button--background-color--active': 'surface1',
+    '--now-canvas-toolbar-button--border-color--active': 'mauve',
+    '--now-canvas-toolbar-overflow-menu-background-color--hover': 'surface0',
+    '--now-canvas-toolbar-overflow-item--background-color--active': 'surface1',
+    '--now-canvas-toolbar-overflow-item--color--active': 'text',
   };
 
   function isAccentForeground(name) {
@@ -784,98 +839,85 @@
   const isBgName = (n) => /background|-bg|fill|surface|gradient|border|divider|backdrop|shadow|start|middle|end$/.test(n);
   const isStateName = (n) => /hover|active|selected|opened|pinned|pressed|focus/.test(n);
 
-  // Chrome areas: dark cyan backgrounds, light text/icons
-  function chromeColor(name, s, l) {
-    if (CHROME_FIXED[name]) return CHROME_FIXED[name];
+  function chromeColor(P, name, l) {
+    if (CHROME_FIXED[name]) return hex2rgb(P[CHROME_FIXED[name]]);
     if (isBgName(name)) {
-      if (isStateName(name)) return l > 0.6 ? CYAN[700] : CYAN[800];
-      return l < 0.2 ? CYAN[950] : CYAN[900];
+      if (isStateName(name)) return hex2rgb(P[l > 0.6 ? 'surface1' : 'surface0']);
+      return hex2rgb(P[l < 0.2 ? 'crust' : 'mantle']);
     }
-    if (s < 0.3 && l > 0.7) return null; // white/light text stays
-    return l > 0.5 ? CYAN[100] : CYAN[300];
+    return hex2rgb(P[l > 0.6 ? 'text' : 'subtext0']);
   }
 
-  // Accent colours (green/blue/teal) in the work area → cyan
-  function accentColor(name, l) {
-    if (/--color/.test(name) && !isBgName(name) && !/--now-color[_-]/.test(name)) {
-      return l > 0.75 ? CYAN[200] : CYAN[400]; // text, links, active tabs: light & readable
-    }
-    if (l < 0.2) return CYAN[800];
-    if (l < 0.45) return CYAN[600]; // buttons, pills (white text stays readable)
-    if (l < 0.65) return CYAN[500];
-    return CYAN[300];
-  }
-
-  function darkValue(name, rgb) {
+  function themeValue(P, name, rgb) {
     const [h, s, l] = rgb2hsl(...rgb);
-    const hue = h * 360;
-    if (DARK_EXCLUDE.test(name) || CHROME_FIXED[name]) return chromeColor(name, s, l);
-    const accent = s > 0.3 && l > 0.2 && l < 0.8;
-    if (accent) {
-      if (STATUS.test(name)) return null;
-      return hue >= 60 && hue <= 215 ? accentColor(name, l) : null;
+    if (CHROME_VARS.test(name) || CHROME_FIXED[name]) return chromeColor(P, name, l);
+    if (isAccentForeground(name)) return hex2rgb(P.onAccent); // e.g. text on a primary button
+    if (s > 0.25 && l > 0.12 && l < 0.97) {
+      const hue = h * 360;
+      const key = !STATUS.test(name) && hue >= 60 && hue <= 215 ? 'mauve' : nearestAccent(P, hue);
+      const c = hex2rgb(P[key]);
+      // very light colours are backgrounds (selected rows, alert boxes) → tint of the accent
+      return l >= 0.8 ? mixRgb(hex2rgb(P.base), c, 0.2) : c;
     }
-    if (isAccentForeground(name)) return null; // e.g. white text on a primary button
-    // neutral colour: invert lightness, tint slightly towards cyan
-    const [r, g, b] = hsl2rgb(s < 0.12 ? 190 / 360 : h, Math.min(s, 0.18), 0.08 + (1 - l) * 0.86);
-    return `${r},${g},${b}`;
+    return neutralColor(P, l);
   }
 
-  function buildDarkTheme() {
+  function buildTheme(name) {
+    const P = PALETTES[name];
     const themeEl = document.getElementById('global-theme');
     const sheet = themeEl && themeEl.sheet;
     if (!sheet) return;
     let rule;
     try { rule = [...sheet.cssRules].find((r) => r.selectorText === ':root'); } catch (e) { return; }
     if (!rule) return;
-    const sig = rule.style.length + ':' + rule.cssText.length;
-    if (sig === darkSig && document.getElementById(DARK_STYLE_ID)) return;
-    darkSig = sig;
+    const sig = `${name}:${rule.style.length}:${rule.cssText.length}`;
+    if (sig === themeSig && document.getElementById(THEME_STYLE_ID)) return;
+    themeSig = sig;
 
     const decl = [];
-    for (const name of rule.style) {
-      const m = rule.style.getPropertyValue(name).trim().match(/^(\d+)\s*,\s*(\d+)\s*,\s*(\d+)$/);
+    for (const prop of rule.style) {
+      const m = rule.style.getPropertyValue(prop).trim().match(/^(\d+)\s*,\s*(\d+)\s*,\s*(\d+)$/);
       if (!m) continue;
-      const v = darkValue(name, [+m[1], +m[2], +m[3]]);
-      if (v) decl.push(`${name}:${v}`);
+      decl.push(`${prop}:${themeValue(P, prop, [+m[1], +m[2], +m[3]]).join(',')}`);
     }
     // set fixed chrome colours even if the theme does not define the variable
     const seen = new Set(decl.map((d) => d.split(':')[0]));
-    Object.entries(CHROME_FIXED).forEach(([n, v]) => { if (!seen.has(n)) decl.push(`${n}:${v}`); });
-    let st = document.getElementById(DARK_STYLE_ID);
+    Object.entries(CHROME_FIXED).forEach(([n, k]) => { if (!seen.has(n)) decl.push(`${n}:${hex2rgb(P[k]).join(',')}`); });
+    let st = document.getElementById(THEME_STYLE_ID);
     if (!st) {
       st = document.createElement('style');
-      st.id = DARK_STYLE_ID;
+      st.id = THEME_STYLE_ID;
       document.head.appendChild(st);
     }
-    st.textContent = `html[data-sowcl-dark]:root{color-scheme:dark;${decl.join(';')}}`;
+    st.textContent = `html[data-sowcl-theme="${name}"]:root{color-scheme:${P.dark ? 'dark' : 'light'};${decl.join(';')}}`;
   }
 
   // Rich-text editors (TinyMCE) run in iframes – the variables do not apply there
-  function themeEditorIframes(dark) {
+  function themeEditorIframes(name) {
     const cs = getComputedStyle(document.documentElement);
     const bg = cs.getPropertyValue('--now-color_background--primary').trim() || '255,255,255';
     const fg = cs.getPropertyValue('--now-color_text--primary').trim() || '16,23,26';
-    const css = `html,body{background:rgb(${bg}) !important;color:rgb(${fg}) !important;} a{color:rgb(34,211,238);}`;
+    const link = name ? PALETTES[name].blue : '';
+    const css = `html,body{background:rgb(${bg}) !important;color:rgb(${fg}) !important;} a{color:${link};}`;
     deepQueryAll('iframe').forEach((f) => {
       let doc;
       try { doc = f.contentDocument; } catch (e) { return; }
       if (!doc || !doc.head) return;
-      let st = doc.getElementById(DARK_STYLE_ID);
-      if (!dark) { if (st) st.remove(); return; }
+      let st = doc.getElementById(THEME_STYLE_ID);
+      if (!name) { if (st) st.remove(); return; }
       if (!st) {
         st = doc.createElement('style');
-        st.id = DARK_STYLE_ID;
+        st.id = THEME_STYLE_ID;
         doc.head.appendChild(st);
       }
       if (st.textContent !== css) st.textContent = css;
     });
   }
 
-  function applyDark() {
-    const dark = document.documentElement.hasAttribute('data-sowcl-dark');
-    if (dark) buildDarkTheme();
-    themeEditorIframes(dark);
+  function applyTheme() {
+    const name = currentTheme();
+    if (name) buildTheme(name);
+    themeEditorIframes(name);
   }
 
   /* ---------- Lists ---------- */
@@ -1390,14 +1432,15 @@
     const n = document.createElement('div');
     n.id = 'ext-sowcl-notice';
     n.setAttribute('role', 'status');
+    const P = PALETTES[currentTheme() || 'macchiato'] || PALETTES.macchiato;
     n.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483647;max-width:340px;padding:12px 14px;' +
-      'border-radius:8px;background:#083344;color:#ecfeff;border:1px solid #155e75;box-shadow:0 6px 24px rgba(0,0,0,.35);' +
+      `border-radius:10px;background:${P.mantle};color:${P.text};border:1px solid ${P.surface1};box-shadow:0 6px 24px rgba(0,0,0,.35);` +
       'font:13px/1.4 Lato,Arial,sans-serif;display:flex;gap:12px;align-items:center;';
     n.innerHTML = '<span>SN Case Layout adjusted your ServiceNow preferences (workspace settings / language). Reload the page to apply them.</span>';
     const btn = (label, primary, fn) => {
       const b = document.createElement('button');
       b.textContent = label;
-      b.style.cssText = `font:inherit;cursor:pointer;border-radius:6px;padding:4px 10px;white-space:nowrap;border:1px solid ${primary ? '#0891b2' : '#155e75'};background:${primary ? '#0891b2' : 'transparent'};color:#ecfeff;`;
+      b.style.cssText = `font:inherit;cursor:pointer;border-radius:6px;padding:4px 10px;white-space:nowrap;border:1px solid ${primary ? P.mauve : P.surface1};background:${primary ? P.mauve : 'transparent'};color:${primary ? P.onAccent : P.text};`;
       b.addEventListener('click', fn);
       n.appendChild(b);
     };
@@ -1414,7 +1457,7 @@
       processLists();
       processListMenu();
       syncWorkspacePrefs();
-      applyDark();
+      applyTheme();
     } catch (e) {
       console.warn('[SN Case Layout]', e);
     }
@@ -1422,6 +1465,6 @@
 
   setInterval(tick, CFG.interval);
   tick();
-  // React immediately when the dark theme is toggled
-  new MutationObserver(applyDark).observe(document.documentElement, { attributes: true, attributeFilter: ['data-sowcl-dark'] });
+  // React immediately when the theme changes
+  new MutationObserver(applyTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-sowcl-theme'] });
 })();

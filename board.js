@@ -1,14 +1,16 @@
 /*
- * SN Case Layout (IDCI) – Kanban board
+ * SN Case Layout (IDCI) – Ticket board
  * Shows the user's tickets (Incident, UniBe Case, ID Task) in five columns and changes them when a
- * card is moved to another column:
+ * card is dragged to another column:
  *   Backlog      unassigned, in one of my groups                  → drop: unassign
  *   To-Do        assigned to me, not answered yet                 → drop: assign to me (state "New")
  *   In Progress  assigned to me, in progress or already answered  → drop: state "In Progress"
- *   Waiting      assigned to me, on hold / awaiting               → drop: asks for state / hold reason
+ *   Waiting      assigned to me, on hold / awaiting               → drop: asks for state, hold reason, reply
  *   Done         assigned to me, resolved / closed (last 30 days) → drop: asks for state, code and notes
+ * A click on a card shows a preview on the right; a double click (or "Open ticket") opens the ticket.
  *
  * Opened with the "Board" button (bottom right), Alt+Shift+K or from the extension popup.
+ * Colours: Catppuccin (palette.js) – Macchiato with the dark theme, Latte otherwise.
  * Runs in the MAIN world and talks to ServiceNow through the Table API with the user's own session
  * (window.g_ck), exactly like content.js – the board can only see and change what the user can.
  */
@@ -18,28 +20,28 @@
   window.__snclBoard = true;
 
   const BOARD = {
-    // Ticket types: label/short = type bubble, parents = tables the choice lists may be defined on.
-    // "fallback" = state choices used when ServiceNow's metadata can't be read.
+    // Ticket types: label = type bubble, color = palette colour, parents = tables the choice lists
+    // may be defined on, fallback = used when ServiceNow's metadata can't be read
     tables: {
       incident: {
-        label: 'Incident', short: 'Incident', color: '220, 38, 38', parents: ['task'],
+        label: 'Incident', color: 'red', parents: ['task'],
         fallback: {
           states: [['1', 'New'], ['2', 'In Progress'], ['3', 'On Hold'], ['6', 'Resolved'], ['7', 'Closed'], ['8', 'Canceled']],
-          fields: { hold: 'hold_reason', code: 'close_code', notes: 'close_notes' },
+          fields: { hold: 'hold_reason', code: 'close_code', notes: 'close_notes', reply: 'comments' },
         },
       },
       sn_customerservice_unibe_case: {
-        label: 'UniBe Case', short: 'Case', color: '37, 99, 235', parents: ['sn_customerservice_case', 'task'],
+        label: 'Case', color: 'blue', parents: ['sn_customerservice_case', 'task'],
         fallback: {
           states: [['1', 'New'], ['10', 'Open'], ['18', 'Awaiting Info'], ['6', 'Resolved'], ['3', 'Closed'], ['7', 'Cancelled']],
-          fields: { code: 'resolution_code', notes: 'close_notes' },
+          fields: { code: 'resolution_code', notes: 'close_notes', reply: 'comments' },
         },
       },
       u_id_task: {
-        label: 'ID Task', short: 'ID Task', color: '147, 51, 234', parents: ['task'],
+        label: 'ID Task', color: 'teal', parents: ['task'],
         fallback: {
           states: [['1', 'New'], ['2', 'In Progress'], ['3', 'On Hold'], ['6', 'Resolved'], ['7', 'Closed']],
-          fields: {},
+          fields: { reply: 'u_comments_html' },
         },
       },
     },
@@ -48,30 +50,32 @@
       hold: ['hold_reason', 'u_hold_reason', 'u_on_hold_reason'],
       code: ['close_code', 'resolution_code', 'u_close_code', 'u_resolution_code'],
       notes: ['close_notes', 'u_close_notes', 'resolution_notes', 'u_resolution_notes'],
+      reply: ['comments', 'u_comments_html'],
     },
-    // Journal fields that count as "answered the customer" (In Progress)
+    // Journal fields that count as "answered the customer" (In Progress) and are shown in the preview
     replyFields: ['comments', 'u_comments_html'],
     callerFields: ['caller_id', 'u_affected_user', 'contact'],
     doneDays: 30,
     refreshMs: 60000,
     limit: 300,
-    // Same colours and thresholds as the list highlighting in content.js
+    // Same thresholds as the list highlighting in content.js
     callerReplyAge: { green: 2, yellow: 10 },
     myGroups: 'assignment_groupDYNAMICd6435e965f510100a9ad2572f2b47744', // "One of my groups"
   };
 
   const COLUMNS = [
-    { id: 'backlog', title: 'Backlog', hint: 'Unassigned in my groups' },
-    { id: 'todo', title: 'To-Do', hint: 'Assigned to me, not answered yet' },
-    { id: 'progress', title: 'In Progress', hint: 'Answered or in progress' },
-    { id: 'waiting', title: 'Waiting', hint: 'On hold / awaiting' },
-    { id: 'done', title: 'Done', hint: `Resolved or closed, last ${BOARD.doneDays} days` },
+    { id: 'backlog', title: 'Backlog', hint: 'Unassigned in my groups', dot: 'overlay1' },
+    { id: 'todo', title: 'To-Do', hint: 'Assigned to me, not answered yet', dot: 'sky' },
+    { id: 'progress', title: 'In Progress', hint: 'Answered or in progress', dot: 'blue' },
+    { id: 'waiting', title: 'Waiting', hint: 'On hold / awaiting', dot: 'yellow' },
+    { id: 'done', title: 'Done', hint: `Resolved or closed, last ${BOARD.doneDays} days`, dot: 'green' },
   ];
 
   // State categories by label (English and German labels)
   const DONE_RE = /resolv|clos|cancel|complete|gelöst|geschlossen|erledigt|abgeschlossen|storniert|abgebrochen/i;
   const WAIT_RE = /hold|await|wait|pending|warte|zurückgestellt|rückfrage/i;
   const NEW_RE = /^\s*(new|neu|draft|entwurf)\s*$/i;
+  const CANCEL_RE = /cancel|storn|abgebrochen/i;
   const stateCategory = (label) => (DONE_RE.test(label) ? 'done' : WAIT_RE.test(label) ? 'waiting'
     : NEW_RE.test(label) ? 'new' : 'progress');
   // Preferred target state per category when a card is dropped
@@ -80,14 +84,12 @@
   /* ---------- ServiceNow access ---------- */
 
   const me = () => (window.NOW && window.NOW.user && window.NOW.user.userID) || '';
-  const headers = (json) => ({
-    Accept: 'application/json', 'X-UserToken': window.g_ck,
-    ...(json ? { 'Content-Type': 'application/json' } : {}),
-  });
 
   async function api(path, opts = {}) {
     if (!window.g_ck) throw new Error('ServiceNow session not ready – reload the page.');
-    const res = await fetch(path, { ...opts, headers: headers(!!opts.body) });
+    const headers = { Accept: 'application/json', 'X-UserToken': window.g_ck };
+    if (opts.body) headers['Content-Type'] = 'application/json';
+    const res = await fetch(path, { ...opts, headers });
     if (!res.ok) {
       let detail = '';
       try { const err = (await res.json()).error || {}; detail = err.detail || err.message || ''; } catch (e) { /* no JSON */ }
@@ -100,7 +102,7 @@
 
   const dv = (f) => (f && typeof f === 'object' ? f.display_value || '' : f || '');
   const val = (f) => (f && typeof f === 'object' ? f.value || '' : f || '');
-  // sys_updated_on comes in UTC ("YYYY-MM-DD HH:mm:ss")
+  // Date/time values come in UTC ("YYYY-MM-DD HH:mm:ss")
   const utc = (s) => Date.parse(String(s || '').replace(' ', 'T') + 'Z');
 
   const normChoices = (list) => (Array.isArray(list) ? list : [])
@@ -146,7 +148,8 @@
     for (const [key, candidates] of Object.entries(BOARD.fieldCandidates)) {
       const name = cols ? candidates.find((n) => cols[n]) : cfg.fallback.fields[key];
       if (!name) continue;
-      fields[key] = { name, label: (cols && cols[name] && cols[name].label) || '', choices: key === 'notes' ? [] : await choices(name) };
+      const text = key === 'notes' || key === 'reply';
+      fields[key] = { name, label: (cols && cols[name] && cols[name].label) || '', choices: text ? [] : await choices(name) };
     }
     return { states: states.map((s) => ({ ...s, cat: stateCategory(s.label) })), fields };
   }
@@ -174,13 +177,13 @@
     return rows.map((r) => {
       const stateLabel = dv(r.state) || val(r.state);
       const active = val(r.active) === 'true';
-      const caller = BOARD.callerFields.map((f) => dv(r[f])).find(Boolean) || '';
       return {
         table, id: val(r.sys_id), number: dv(r.number), title: dv(r.short_description),
         state: val(r.state), stateLabel, cat: active ? stateCategory(stateLabel) : 'done',
         priority: val(r.priority), priorityLabel: dv(r.priority),
         assignee: val(r.assigned_to), assigneeName: dv(r.assigned_to), group: dv(r.assignment_group),
-        caller, updated: utc(val(r.sys_updated_on)), callerActed: val(r.u_last_action_from_caller) === 'true',
+        caller: BOARD.callerFields.map((f) => dv(r[f])).find(Boolean) || '',
+        updated: utc(val(r.sys_updated_on)), callerActed: val(r.u_last_action_from_caller) === 'true',
         replied: false,
       };
     });
@@ -205,6 +208,25 @@
     }
   }
 
+  // Latest customer-visible comment of a ticket (preview); null if there is none or no access
+  async function lastComment(t) {
+    try {
+      const q = `elementIN${BOARD.replyFields.join(',')}^element_id=${t.id}^ORDERBYDESCsys_created_on`;
+      const rows = await api(`/api/now/table/sys_journal_field?sysparm_fields=value,sys_created_by,sys_created_on&sysparm_limit=1&sysparm_query=${encodeURIComponent(q)}`);
+      const r = rows && rows[0];
+      return r ? { text: htmlToText(r.value), by: r.sys_created_by, at: utc(r.sys_created_on) } : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function htmlToText(s) {
+    const raw = String(s || '').replace(/\[code\]|\[\/code\]/g, '');
+    if (!/<[a-z][^>]*>/i.test(raw)) return raw.trim();
+    const doc = new DOMParser().parseFromString(raw, 'text/html');
+    return (doc.body.textContent || '').trim();
+  }
+
   function columnOf(t) {
     const mine = t.assignee === me();
     if (t.cat === 'done') return mine && Date.now() - t.updated <= BOARD.doneDays * 86400000 ? 'done' : null;
@@ -217,117 +239,163 @@
 
   /* ---------- UI ---------- */
 
-  const C = (name, fb) => `rgb(var(--now-color_${name}, ${fb}))`;
+  const PALETTES = window.SNCL_PALETTES || {};
+  const boardTheme = () => {
+    try {
+      const c = JSON.parse(document.documentElement.getAttribute('data-sowcl-config') || '{}');
+      return PALETTES[c.boardTheme] ? c.boardTheme : 'latte';
+    } catch (e) {
+      return 'latte';
+    }
+  };
+  const tint = (v, pct) => `color-mix(in srgb, var(--${v}) ${pct}%, transparent)`;
+  const onTint = (v, pct) => `color-mix(in srgb, var(--${v}) ${pct}%, var(--card))`;
+
   const CSS = `
     :host { all: initial; }
     * { box-sizing: border-box; }
     .ov {
       position: fixed; inset: 0; z-index: 2147483000; display: flex; flex-direction: column;
-      background: ${C('background--secondary', '244, 245, 245')}; color: ${C('text--primary', '16, 23, 26')};
-      font: 14px/1.4 Lato, Arial, sans-serif;
+      background: var(--crust); color: var(--text); font: 14px/1.4 Lato, Arial, sans-serif;
     }
+    .ov[hidden] { display: none; }
     header {
-      display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 16px;
-      background: ${C('background--primary', '255, 255, 255')}; border-bottom: 1px solid ${C('border--secondary', '205, 211, 214')};
+      display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 12px 20px;
+      background: var(--mantle); border-bottom: 1px solid var(--surface1);
     }
-    h1 { margin: 0 8px 0 0; font-size: 18px; font-weight: 700; }
-    input[type="search"], select, textarea {
-      font: inherit; color: inherit; background: ${C('background--primary', '255, 255, 255')};
-      border: 1px solid ${C('border--secondary', '205, 211, 214')}; border-radius: 6px; padding: 5px 8px;
+    h1 { margin: 0 8px 0 0; font-size: 19px; font-weight: 700; }
+    .search {
+      display: flex; align-items: center; gap: 8px; padding: 0 10px; height: 34px; width: 280px;
+      border: 1px solid var(--surface1); border-radius: 8px; background: var(--base); color: var(--subtext1);
     }
-    input[type="search"] { width: 240px; }
+    .search input { border: 0; outline: 0; font: inherit; width: 100%; background: transparent; color: var(--text); }
+    .search:focus-within { border-color: var(--mauve); }
     .types { display: flex; gap: 6px; }
-    .status { font-size: 12px; color: ${C('text--secondary', '82, 95, 102')}; }
-    .status.-err { color: ${C('alert--critical-3', '182, 28, 45')}; }
+    .status { font-size: 12px; color: var(--subtext1); }
+    .status.-err { color: var(--red); font-weight: 700; }
     .spacer { flex: 1; }
-    button {
-      font: inherit; color: inherit; cursor: pointer; border-radius: 6px; padding: 5px 12px;
-      background: ${C('background--primary', '255, 255, 255')}; border: 1px solid ${C('border--secondary', '205, 211, 214')};
+    button, .btn {
+      font: inherit; color: var(--text); cursor: pointer; border-radius: 8px; height: 34px; padding: 0 14px;
+      background: var(--base); border: 1px solid var(--surface1); display: inline-flex; align-items: center;
+      justify-content: center; gap: 6px; text-decoration: none;
     }
-    button:hover { border-color: ${C('selection--primary-2', '45, 117, 36')}; }
-    button.primary { background: ${C('selection--primary-2', '45, 117, 36')}; border-color: transparent; color: #fff; font-weight: 700; }
+    button:hover, .btn:hover { border-color: var(--mauve); }
+    button:focus-visible, .btn:focus-visible, .card:focus-visible, select:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--mauve); outline-offset: 1px;
+    }
+    .primary { background: var(--mauve); border-color: transparent; color: var(--on-accent); font-weight: 700; }
+    .primary:hover { border-color: transparent; filter: brightness(1.08); }
     button[disabled] { opacity: .6; cursor: default; }
     .bubble {
-      display: inline-flex; align-items: center; padding: 1px 9px; border-radius: 999px; white-space: nowrap;
-      font-size: 12px; font-weight: 700; color: rgb(var(--c)); background: rgba(var(--c), .14); border: 1px solid rgba(var(--c), .45);
+      display: inline-flex; align-items: center; gap: 5px; padding: 1px 9px 1px 7px; border-radius: 999px;
+      white-space: nowrap; font-size: 11px; font-weight: 700; color: var(--text);
+      background: ${tint('c', 14)}; border: 1px solid ${tint('c', 45)};
     }
-    button.bubble { padding: 3px 10px; }
-    button.bubble.-off { opacity: .4; text-decoration: line-through; }
-    .cols { flex: 1; display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 12px; padding: 12px 16px; overflow: auto; min-height: 0; }
+    .bubble::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+    button.bubble { height: auto; padding: 5px 12px 5px 10px; font-size: 12px; }
+    button.bubble.-off { opacity: .45; text-decoration: line-through; }
+    main { flex: 1; min-height: 0; display: flex; }
+    .cols { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(5, minmax(200px, 1fr)); gap: 12px; padding: 16px 20px; overflow: auto; }
     .col {
-      display: flex; flex-direction: column; min-height: 0; border-radius: 10px;
-      background: ${C('background--tertiary', '233, 236, 237')}; border: 2px solid transparent;
+      display: flex; flex-direction: column; min-height: 0; border-radius: 12px; padding: 12px 0 0;
+      background: var(--mantle); border: 2px solid transparent;
     }
-    .col.-over { border-color: ${C('selection--primary-2', '45, 117, 36')}; }
-    .col.-blocked { opacity: .5; }
-    .col > h2 { margin: 0; padding: 10px 12px 0; font-size: 14px; font-weight: 700; display: flex; gap: 8px; align-items: baseline; }
-    .col > h2 .count { font-weight: 400; color: ${C('text--secondary', '82, 95, 102')}; }
-    .col > .hint { padding: 0 12px 8px; font-size: 12px; color: ${C('text--secondary', '82, 95, 102')}; }
+    .col.-over { border: 2px dashed var(--mauve); }
+    .col > h2 { margin: 0; padding: 0 12px; font-size: 14px; font-weight: 700; display: flex; gap: 8px; align-items: center; }
+    .col > h2 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dot); }
+    .col > h2 .count {
+      margin-left: auto; font-size: 12px; padding: 0 8px; border-radius: 999px; background: var(--surface0); color: var(--subtext1);
+    }
+    .col > .hint { padding: 2px 12px 8px; font-size: 12px; color: var(--subtext1); }
     .cards { flex: 1; overflow-y: auto; padding: 0 8px 8px; display: flex; flex-direction: column; gap: 8px; }
-    .empty { padding: 12px 4px; font-size: 12px; text-align: center; color: ${C('text--tertiary', '110, 118, 122')}; }
+    .empty { padding: 12px 4px; font-size: 12px; text-align: center; color: var(--subtext0); }
     .card {
-      position: relative; display: block; text-decoration: none; color: inherit; cursor: grab;
-      padding: 8px 10px 8px 12px; border-radius: 8px; overflow: hidden;
-      background: ${C('background--primary', '255, 255, 255')}; border: 1px solid ${C('border--tertiary', '225, 229, 231')};
-      box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+      position: relative; display: flex; flex-direction: column; gap: 5px; text-decoration: none; color: var(--text);
+      cursor: grab; padding: 10px 12px 10px 14px; border-radius: 10px; overflow: hidden;
+      background: var(--card); border: 1px solid var(--surface1); box-shadow: var(--shadow);
     }
-    .card:hover { border-color: ${C('border--secondary', '205, 211, 214')}; box-shadow: 0 2px 6px rgba(0, 0, 0, .12); }
+    .card:hover { border-color: var(--overlay0); }
+    .card.-selected { border: 2px solid var(--mauve); padding: 9px 11px 9px 13px; }
+    .card.-done { opacity: .78; }
     .card.-dragging { opacity: .4; }
-    .card.-saving { opacity: .6; pointer-events: none; }
-    .card.-caller { background: linear-gradient(rgba(34, 197, 94, .12), rgba(34, 197, 94, .12)), ${C('background--primary', '255, 255, 255')}; }
-    .card .bar { position: absolute; left: 0; top: 0; bottom: 0; width: 4px; }
+    .card.-saving { opacity: .55; pointer-events: none; }
+    .card.-caller { background: ${onTint('green', 14)}; }
+    .card .bar { position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--bar); }
     .card .top { display: flex; align-items: center; gap: 6px; }
-    .card .num { font-size: 12px; font-weight: 700; color: ${C('text--secondary', '82, 95, 102')}; }
-    .card .prio { margin-left: auto; font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 4px; }
-    .card .prio.p1 { background: rgb(220, 38, 38); color: #fff; }
-    .card .prio.p2 { background: rgb(234, 88, 12); color: #fff; }
-    .card .prio.p3 { background: rgba(234, 179, 8, .25); }
-    .card .prio.p4, .card .prio.p5 { background: ${C('background--tertiary', '233, 236, 237')}; }
-    .card .title { margin: 4px 0; font-weight: 700; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; word-break: break-word; }
-    .card .meta, .card .foot { font-size: 12px; color: ${C('text--secondary', '82, 95, 102')}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .num { font-size: 12px; font-weight: 700; color: var(--subtext1); }
+    .prio { margin-left: auto; font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 4px; background: var(--surface0); color: var(--subtext1); }
+    .prio.p1 { background: var(--red); color: var(--on-accent); }
+    .prio.p2 { background: ${tint('peach', 30)}; color: var(--text); }
+    .prio.p3 { background: ${tint('yellow', 30)}; color: var(--text); }
+    .card .title { font-weight: 700; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; word-break: break-word; }
+    .card .meta, .card .foot { font-size: 12px; color: var(--subtext1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .card .foot { display: flex; gap: 6px; justify-content: space-between; }
+    aside {
+      width: 360px; flex: none; display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; overflow-y: auto;
+      background: var(--mantle); border-left: 1px solid var(--surface1);
+    }
+    aside[hidden] { display: none; }
+    aside .head { display: flex; align-items: center; gap: 8px; }
+    aside .head .x { margin-left: auto; width: 32px; padding: 0; }
+    aside h3 { margin: 0; font-size: 18px; line-height: 1.3; word-break: break-word; }
+    aside dl { margin: 0; display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 6px 10px; font-size: 13px; }
+    aside dt { color: var(--subtext1); }
+    aside dd { margin: 0; word-break: break-word; }
+    .comment { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 10px; background: var(--base); border: 1px solid var(--surface1); }
+    .comment.-caller { background: ${tint('green', 14)}; border-color: ${tint('green', 45)}; }
+    .comment .by { font-size: 12px; font-weight: 700; color: var(--subtext1); }
+    .comment .txt { font-size: 13px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow-y: auto; }
+    aside .actions { margin-top: auto; display: flex; gap: 8px; }
+    aside .actions .primary { flex: 1; height: 40px; }
+    aside .actions .btn { height: 40px; }
     .toast {
-      position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: 560px; padding: 10px 14px;
-      border-radius: 8px; background: #083344; color: #ecfeff; box-shadow: 0 6px 24px rgba(0, 0, 0, .35);
+      position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: 600px;
+      display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: 10px;
+      background: var(--text); color: var(--base); box-shadow: 0 6px 24px rgba(0, 0, 0, .35);
     }
-    .toast.-err { background: rgb(127, 29, 29); }
+    .toast svg { flex: none; color: var(--green-strong); }
+    .toast.-err { background: var(--red); color: var(--on-accent); }
+    .toast.-err svg { display: none; }
     .toast[hidden], .modal[hidden] { display: none; }
-    .modal { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .35); }
+    .modal { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--backdrop); }
     .modal form {
-      width: 440px; max-width: calc(100vw - 32px); display: grid; gap: 10px; padding: 16px 18px; border-radius: 10px;
-      background: ${C('background--primary', '255, 255, 255')}; box-shadow: 0 12px 40px rgba(0, 0, 0, .35);
+      width: 460px; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); overflow-y: auto;
+      display: flex; flex-direction: column; gap: 14px; padding: 20px 22px; border-radius: 12px;
+      background: var(--base); border: 1px solid var(--surface1); box-shadow: 0 12px 40px rgba(0, 0, 0, .35);
     }
-    .modal h3 { margin: 0; font-size: 16px; }
-    .modal .sub { font-size: 12px; color: ${C('text--secondary', '82, 95, 102')}; }
-    .modal label { display: grid; gap: 4px; font-size: 13px; font-weight: 700; }
-    .modal label .req { color: ${C('alert--critical-3', '182, 28, 45')}; }
-    .modal textarea { min-height: 90px; resize: vertical; font-weight: 400; }
-    .modal select { font-weight: 400; }
-    .modal .err { font-size: 12px; color: ${C('alert--critical-3', '182, 28, 45')}; }
-    .modal .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px; }
+    .modal .kicker { font-size: 12px; font-weight: 700; color: var(--subtext1); }
+    .modal h3 { margin: 0; font-size: 18px; }
+    .modal .sub { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--subtext1); }
+    .modal label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; font-weight: 700; }
+    .modal .req { color: var(--red); }
+    .modal .opt { font-weight: 400; color: var(--subtext1); }
+    .modal select, .modal textarea {
+      font: 400 14px Lato, Arial, sans-serif; color: var(--text); background: var(--mantle);
+      border: 1px solid var(--surface1); border-radius: 8px;
+    }
+    .modal select { height: 36px; padding: 0 8px; }
+    .modal textarea { min-height: 84px; padding: 8px; resize: vertical; }
+    .modal .-invalid { border-color: var(--red); }
+    .modal .err { font-size: 12px; font-weight: 700; color: var(--red); }
+    .modal .err:empty { display: none; }
+    .modal .actions { display: flex; gap: 8px; margin-top: 4px; }
     .modal .actions .open { margin-right: auto; }
+    .modal .actions button { height: 38px; }
   `;
 
   const LAUNCHER_ID = 'ext-sncl-board-launcher';
-  const LAUNCHER_CSS = `
-    #${LAUNCHER_ID} {
-      position: fixed; right: 20px; bottom: 20px; z-index: 2147482000; cursor: pointer;
-      padding: 7px 14px; border-radius: 999px; border: 1px solid #155e75; background: #083344; color: #ecfeff;
-      font: 700 13px/1 Lato, Arial, sans-serif; box-shadow: 0 4px 14px rgba(0, 0, 0, .3); opacity: .85;
-    }
-    #${LAUNCHER_ID}:hover { opacity: 1; }
-  `;
 
   const S = {
     root: null, // shadow root of the overlay
     tickets: [],
-    meta: {},
     hiddenTypes: new Set(readHiddenTypes()),
     search: '',
+    selected: null,
     loading: false,
     timer: null,
     dragId: null,
     busy: false,
+    theme: '',
   };
 
   function readHiddenTypes() {
@@ -346,11 +414,14 @@
 
   const bubble = (table, tag = 'span') => {
     const cfg = BOARD.tables[table];
-    const b = el(tag, 'bubble', cfg.short);
-    b.style.setProperty('--c', cfg.color);
-    b.title = cfg.label;
+    const b = el(tag, 'bubble', cfg.label);
+    b.style.setProperty('--c', `var(--${cfg.color})`);
     return b;
   };
+
+  const SEARCH_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>';
+  const CLOSE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>';
+  const CHECK_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>';
 
   function ago(ms) {
     if (!Number.isFinite(ms)) return '';
@@ -362,9 +433,25 @@
     return `${d} ${d === 1 ? 'day' : 'days'} ago`;
   }
 
-  function waitLevel(ms) {
+  const waitColor = (ms) => {
     const days = Math.floor((Date.now() - ms) / 86400000);
-    return days <= BOARD.callerReplyAge.green ? 'rgb(34, 197, 94)' : days <= BOARD.callerReplyAge.yellow ? 'rgb(234, 179, 8)' : 'rgb(220, 38, 38)';
+    return days <= BOARD.callerReplyAge.green ? 'var(--green)' : days <= BOARD.callerReplyAge.yellow ? 'var(--yellow)' : 'var(--red)';
+  };
+
+  // Palette colours as CSS variables on the overlay (switches with the extension's theme)
+  function applyPalette() {
+    const name = boardTheme();
+    if (!S.root || S.theme === name) return;
+    S.theme = name;
+    const P = PALETTES[name];
+    const ov = S.root.querySelector('.ov');
+    Object.entries(P).forEach(([k, v]) => { if (typeof v === 'string') ov.style.setProperty(`--${k}`, v); });
+    ov.style.setProperty('--on-accent', P.onAccent);
+    ov.style.setProperty('--card', P.dark ? P.surface0 : P.base);
+    ov.style.setProperty('--shadow', P.dark ? '0 1px 2px rgba(0,0,0,.3)' : '0 1px 2px rgba(76,79,105,.12)');
+    ov.style.setProperty('--backdrop', P.dark ? 'rgba(17,18,27,.7)' : 'rgba(76,79,105,.45)');
+    ov.style.setProperty('--green-strong', P.dark ? PALETTES.latte.green : PALETTES.macchiato.green);
+    ov.style.colorScheme = P.dark ? 'dark' : 'light';
   }
 
   function build() {
@@ -372,17 +459,20 @@
     host.id = 'ext-sncl-board';
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = `<style>${CSS}</style>
-      <div class="ov" role="dialog" aria-modal="true" aria-label="Ticket board">
+      <div class="ov" role="dialog" aria-modal="true" aria-label="Ticket board" hidden>
         <header>
           <h1>Ticket board</h1>
-          <input type="search" placeholder="Filter: number, title, caller, group" aria-label="Filter tickets">
+          <label class="search">${SEARCH_ICON}<input type="search" placeholder="Filter: number, title, caller, group" aria-label="Filter tickets"></label>
           <div class="types" aria-label="Ticket types"></div>
           <span class="status" aria-live="polite"></span>
           <span class="spacer"></span>
           <button type="button" class="refresh">Refresh</button>
           <button type="button" class="close" title="Close (Esc)">Close</button>
         </header>
-        <div class="cols"></div>
+        <main>
+          <div class="cols"></div>
+          <aside aria-label="Ticket preview" hidden></aside>
+        </main>
         <div class="toast" role="status" hidden></div>
         <div class="modal" hidden></div>
       </div>`;
@@ -390,18 +480,20 @@
     Object.keys(BOARD.tables).forEach((table) => {
       const b = bubble(table, 'button');
       b.type = 'button';
-      b.classList.toggle('-off', S.hiddenTypes.has(table));
-      b.setAttribute('aria-pressed', String(!S.hiddenTypes.has(table)));
-      b.addEventListener('click', () => {
-        if (S.hiddenTypes.has(table)) S.hiddenTypes.delete(table); else S.hiddenTypes.add(table);
+      const sync = () => {
         b.classList.toggle('-off', S.hiddenTypes.has(table));
         b.setAttribute('aria-pressed', String(!S.hiddenTypes.has(table)));
+      };
+      sync();
+      b.addEventListener('click', () => {
+        if (S.hiddenTypes.has(table)) S.hiddenTypes.delete(table); else S.hiddenTypes.add(table);
+        sync();
         saveHiddenTypes();
         render();
       });
       types.appendChild(b);
     });
-    root.querySelector('input[type="search"]').addEventListener('input', (e) => { S.search = e.target.value.trim().toLowerCase(); render(); });
+    root.querySelector('.search input').addEventListener('input', (e) => { S.search = e.target.value.trim().toLowerCase(); render(); });
     root.querySelector('.refresh').addEventListener('click', () => load());
     root.querySelector('.close').addEventListener('click', close);
 
@@ -409,8 +501,10 @@
     COLUMNS.forEach((c) => {
       const sec = el('section', 'col');
       sec.dataset.col = c.id;
-      const h = el('h2', null, c.title);
-      h.appendChild(el('span', 'count'));
+      const h = el('h2');
+      const dot = el('span', 'dot');
+      dot.style.setProperty('--dot', `var(--${c.dot})`);
+      h.append(dot, el('span', null, c.title), el('span', 'count'));
       sec.append(h, el('div', 'hint', c.hint), el('div', 'cards'));
       sec.addEventListener('dragover', (e) => {
         if (!S.dragId) return;
@@ -430,6 +524,7 @@
     });
     document.body.appendChild(host);
     S.root = root;
+    applyPalette();
   }
 
   function visible(t) {
@@ -452,17 +547,25 @@
       if (!list.length) box.appendChild(el('div', 'empty', S.loading && !S.tickets.length ? 'Loading…' : 'No tickets'));
       list.forEach((t) => box.appendChild(card(t)));
     });
+    // keep the preview in sync (or close it when the ticket is gone)
+    const sel = S.selected && S.tickets.find((t) => t.id === S.selected);
+    if (S.selected && !sel) select(null);
+    else if (sel) renderPreview(sel, false);
   }
+
+  const recordUrl = (t) => `/now/sow/record/${t.table}/${t.id}`;
 
   function card(t) {
     const a = el('a', 'card');
-    a.href = `/now/sow/record/${t.table}/${t.id}`;
+    a.href = recordUrl(t);
     a.draggable = true;
     a.dataset.id = t.id;
+    a.classList.toggle('-selected', t.id === S.selected);
+    a.classList.toggle('-done', t.cat === 'done');
     if (t.cat !== 'done' && t.callerActed) {
       a.classList.add('-caller');
       const bar = el('span', 'bar');
-      bar.style.background = waitLevel(t.updated);
+      bar.style.setProperty('--bar', waitColor(t.updated));
       bar.title = 'The caller acted last';
       a.appendChild(bar);
     }
@@ -489,18 +592,76 @@
       S.dragId = null;
       S.root.querySelectorAll('.col.-over').forEach((c) => c.classList.remove('-over'));
     });
-    // plain click: open the ticket in this tab (Ctrl/Cmd/middle click open a new tab as usual)
+    // click: preview · double click: open · Ctrl/Cmd/middle click: new tab (browser default)
     a.addEventListener('click', (e) => {
       if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
-      openTicket(t);
+      select(t.id === S.selected ? null : t.id);
     });
+    a.addEventListener('dblclick', (e) => { e.preventDefault(); openTicket(t); });
     return a;
   }
 
+  function select(id) {
+    S.selected = id;
+    S.root.querySelectorAll('.card').forEach((c) => c.classList.toggle('-selected', c.dataset.id === id));
+    const t = id && S.tickets.find((x) => x.id === id);
+    if (t) renderPreview(t, true);
+    else S.root.querySelector('aside').hidden = true;
+  }
+
+  // Preview on the right; the latest comment is loaded when a ticket is selected (fresh = true)
+  function renderPreview(t, fresh) {
+    const aside = S.root.querySelector('aside');
+    if (!fresh && aside.__id === t.id && aside.__sig === previewSig(t)) return;
+    const comment = aside.__id === t.id && !fresh ? aside.__comment : undefined;
+    aside.__id = t.id;
+    aside.__sig = previewSig(t);
+    aside.textContent = '';
+    aside.hidden = false;
+    const head = el('div', 'head');
+    const x = el('button', 'x');
+    x.type = 'button';
+    x.innerHTML = CLOSE_ICON;
+    x.setAttribute('aria-label', 'Close preview');
+    x.addEventListener('click', () => select(null));
+    head.append(bubble(t.table), el('span', 'num', t.number), x);
+    const dl = el('dl');
+    [['Caller', t.caller], ['Group', t.group], ['Assigned to', t.assigneeName || 'Unassigned'], ['State', t.stateLabel],
+      ['Priority', t.priorityLabel], ['Updated', ago(t.updated)]].forEach(([k, v]) => {
+      if (!v) return;
+      dl.append(el('dt', null, k), el('dd', null, v));
+    });
+    const box = el('div', 'comment');
+    box.append(el('span', 'by', 'Loading the latest comment…'));
+    const actions = el('div', 'actions');
+    const openBtn = el('button', 'primary', 'Open ticket');
+    openBtn.type = 'button';
+    openBtn.addEventListener('click', () => openTicket(t));
+    const tab = el('a', 'btn', 'New tab');
+    tab.href = recordUrl(t);
+    tab.target = '_blank';
+    tab.rel = 'noopener';
+    actions.append(openBtn, tab);
+    aside.append(head, el('h3', null, t.title || '(no short description)'), dl, box, actions);
+
+    const show = (c) => {
+      aside.__comment = c;
+      box.textContent = '';
+      if (!c) { box.remove(); return; }
+      box.classList.toggle('-caller', t.callerActed);
+      box.append(el('span', 'by', `${t.callerActed ? 'Last reply from caller' : 'Latest comment'} · ${c.by} · ${ago(c.at)}`),
+        el('div', 'txt', c.text || '–'));
+    };
+    if (comment !== undefined) show(comment);
+    else lastComment(t).then((c) => { if (aside.__id === t.id) show(c); });
+  }
+
+  const previewSig = (t) => [t.state, t.assignee, t.updated, t.callerActed].join('|');
+
   function openTicket(t) {
     close();
-    location.assign(`/now/sow/record/${t.table}/${t.id}`);
+    location.assign(recordUrl(t));
   }
 
   function status(text, err) {
@@ -513,7 +674,8 @@
   function toast(text, err) {
     const t = S.root && S.root.querySelector('.toast');
     if (!t) return;
-    t.textContent = text;
+    t.innerHTML = CHECK_ICON;
+    t.appendChild(el('span', null, text));
     t.classList.toggle('-err', !!err);
     t.hidden = false;
     clearTimeout(toast.timer);
@@ -555,11 +717,12 @@
   async function move(t, col) {
     const from = columnOf(t);
     if (col === from || S.busy) return;
+    const type = BOARD.tables[t.table].label;
     let meta;
     try {
       meta = await loadMeta(t.table);
     } catch (e) {
-      toast(`Could not read the states of ${BOARD.tables[t.table].label}: ${e.message}`, true);
+      toast(`Could not read the states of ${type}: ${e.message}`, true);
       return;
     }
     const patch = {};
@@ -573,13 +736,13 @@
       }
       if (t.cat !== 'new') {
         const s = targetState(meta, 'new');
-        if (!s) { toast(`${BOARD.tables[t.table].label} has no "New" state.`, true); return; }
+        if (!s) { toast(`${type} has no "New" state.`, true); return; }
         patch.state = s.value;
       }
     } else if (col === 'progress') {
       if (t.cat !== 'progress') {
         const s = targetState(meta, 'progress');
-        if (!s) { toast(`${BOARD.tables[t.table].label} has no "In Progress" state.`, true); return; }
+        if (!s) { toast(`${type} has no "In Progress" state.`, true); return; }
         patch.state = s.value;
       }
     } else {
@@ -587,10 +750,10 @@
       if (!extra) return; // cancelled
       Object.assign(patch, extra);
     }
-    await save(t, patch);
+    await save(t, patch, COLUMNS.find((c) => c.id === col).title);
   }
 
-  async function save(t, patch) {
+  async function save(t, patch, colTitle) {
     S.busy = true;
     const cardEl = S.root.querySelector(`.card[data-id="${t.id}"]`);
     if (cardEl) cardEl.classList.add('-saving');
@@ -602,7 +765,7 @@
       if (patch.state && r && val(r.state) && val(r.state) !== patch.state) {
         toast(`ServiceNow did not change the state of ${t.number}. Open the ticket to see why.`, true);
       } else {
-        toast(`${t.number} updated.`);
+        toast(`${t.number} moved to ${colTitle}.`);
       }
     } catch (e) {
       console.warn('[SN Case Layout] board: update failed:', e);
@@ -613,20 +776,20 @@
     }
   }
 
-  // Dialog for Waiting / Done: target state (if there are several) and the fields ServiceNow asks
-  // for on the form (hold reason; resolution code and notes). Resolves to the fields to patch or null.
+  // Dialog for Waiting / Done: target state and the fields ServiceNow asks for on the form (hold
+  // reason; resolution code and notes) plus an optional reply to the customer (Waiting).
+  // Resolves to the fields to patch, or null when cancelled.
   function askDetails(t, col, meta) {
-    const cat = col; // 'waiting' or 'done'
-    const states = meta.states.filter((s) => s.cat === cat);
+    const states = meta.states.filter((s) => s.cat === col);
     if (!states.length) {
       toast(`${BOARD.tables[t.table].label} has no matching state for ${col === 'done' ? 'Done' : 'Waiting'}.`, true);
       return Promise.resolve(null);
     }
-    const preferred = targetState(meta, cat);
-    const want = col === 'waiting' ? ['hold'] : ['code', 'notes'];
-    const fields = want.map((k) => meta.fields[k] && { key: k, ...meta.fields[k] }).filter(Boolean)
-      .filter((f) => f.key === 'notes' || f.choices.length);
-    const labels = { hold: 'On hold reason', code: 'Resolution code', notes: 'Resolution notes' };
+    const preferred = targetState(meta, col);
+    const LABELS = { hold: 'On hold reason', code: 'Resolution code', notes: 'Resolution notes', reply: 'Reply to customer' };
+    const keys = col === 'waiting' ? ['hold', 'reply'] : ['code', 'notes'];
+    const fields = keys.map((k) => meta.fields[k] && { key: k, ...meta.fields[k] }).filter(Boolean)
+      .filter((f) => f.key === 'notes' || f.key === 'reply' || f.choices.length);
 
     return new Promise((resolve) => {
       const modal = S.root.querySelector('.modal');
@@ -634,17 +797,18 @@
       const form = el('form');
       form.noValidate = true;
       const sub = el('div', 'sub');
-      sub.append(bubble(t.table), document.createTextNode(` ${t.number} – ${t.title}`));
-      form.append(el('h3', null, col === 'done' ? 'Resolve ticket' : 'Put ticket on hold'), sub);
+      sub.append(bubble(t.table), el('span', null, `${t.number} – ${t.title}`));
+      form.append(el('div', 'kicker', `Dropped on: ${col === 'done' ? 'Done' : 'Waiting'}`),
+        el('h3', null, col === 'done' ? 'Resolve ticket' : 'Put ticket on hold'), sub);
 
       const inputs = {};
-      const field = (key, label, control, required) => {
+      const addField = (key, label, control, required) => {
         const l = el('label');
         const span = el('span', null, label);
-        if (required) span.appendChild(el('span', 'req', ' *'));
+        span.appendChild(required ? el('span', 'req', ' *') : el('span', 'opt', ' (optional)'));
         l.append(span, control);
         form.appendChild(l);
-        inputs[key] = { control, required };
+        inputs[key] = control;
       };
       const select = (choices, selected, withNone) => {
         const s = el('select');
@@ -652,14 +816,14 @@
         choices.forEach((c) => s.appendChild(new Option(c.label, c.value, false, c.value === selected)));
         return s;
       };
-      field('state', 'State', select(states, preferred && preferred.value), true);
-      // the codes / notes are only needed when resolving or closing, not when cancelling
-      const needed = () => col === 'waiting' || !/cancel|storn|abgebrochen/i.test(
-        (states.find((s) => s.value === inputs.state.control.value) || {}).label || '');
+      addField('state', 'State', select(states, preferred && preferred.value), true);
       fields.forEach((f) => {
-        const control = f.key === 'notes' ? el('textarea') : select(f.choices, '', true);
-        field(f.key, f.label || labels[f.key], control, true);
+        const text = f.key === 'notes' || f.key === 'reply';
+        addField(f.key, f.key === 'reply' ? LABELS.reply : f.label || LABELS[f.key], text ? el('textarea') : select(f.choices, '', true), f.key !== 'reply');
       });
+      // codes / notes are only needed when resolving or closing, not when cancelling
+      const needed = () => col === 'waiting' ||
+        !CANCEL_RE.test((states.find((s) => s.value === inputs.state.value) || {}).label || '');
       const err = el('div', 'err');
       const actions = el('div', 'actions');
       const openBtn = el('button', 'open', 'Open ticket');
@@ -686,12 +850,15 @@
       modal.addEventListener('mousedown', (e) => { if (e.target === modal) finish(null); });
       form.addEventListener('submit', (e) => {
         e.preventDefault();
-        const out = { state: inputs.state.control.value };
+        const out = { state: inputs.state.value };
         const missing = [];
         fields.forEach((f) => {
-          const v = inputs[f.key].control.value.trim();
+          const control = inputs[f.key];
+          const v = control.value.trim();
+          const required = f.key !== 'reply' && needed();
+          control.classList.toggle('-invalid', required && !v);
           if (v) out[f.name] = v;
-          else if (needed()) missing.push(f.label || labels[f.key]);
+          else if (required) missing.push(f.label || LABELS[f.key]);
         });
         if (missing.length) { err.textContent = `Please fill in: ${missing.join(', ')}`; return; }
         finish(out);
@@ -705,27 +872,27 @@
 
   function open() {
     if (!S.root) build();
-    S.root.host.hidden = false;
+    applyPalette();
+    S.root.querySelector('.ov').hidden = false;
     load();
     clearInterval(S.timer);
     // refresh while open – not while a dialog is open or a card is being moved
     S.timer = setInterval(() => {
       if (document.visibilityState === 'visible' && !S.dragId && !S.busy && S.root.querySelector('.modal').hidden) load();
     }, BOARD.refreshMs);
-    const search = S.root.querySelector('input[type="search"]');
-    if (search) search.focus();
+    S.root.querySelector('.search input').focus();
   }
 
   function close() {
     clearInterval(S.timer);
-    if (S.root) S.root.host.hidden = true;
+    if (S.root) S.root.querySelector('.ov').hidden = true;
   }
 
-  const isOpen = () => !!S.root && !S.root.host.hidden;
+  const isOpen = () => !!S.root && !S.root.querySelector('.ov').hidden;
   const toggle = () => (isOpen() ? close() : open());
 
   document.addEventListener('keydown', (e) => {
-    if (e.altKey && e.shiftKey && (e.key === 'K' || e.key === 'k' || e.code === 'KeyK')) { e.preventDefault(); toggle(); return; }
+    if (e.altKey && e.shiftKey && e.code === 'KeyK') { e.preventDefault(); toggle(); return; }
     if (e.key === 'Escape' && isOpen() && S.root.querySelector('.modal').hidden) close();
   }, true);
 
@@ -751,12 +918,7 @@
     let b = document.getElementById(LAUNCHER_ID);
     const want = boardButtonEnabled() && !!document.body && !location.pathname.startsWith('/now/nav/ui/classic/');
     if (!want) { if (b) b.remove(); return; }
-    if (!document.getElementById(`${LAUNCHER_ID}-style`)) {
-      const st = document.createElement('style');
-      st.id = `${LAUNCHER_ID}-style`;
-      st.textContent = LAUNCHER_CSS;
-      document.head.appendChild(st);
-    }
+    const P = PALETTES[boardTheme()];
     if (!b) {
       b = document.createElement('button');
       b.id = LAUNCHER_ID;
@@ -766,8 +928,12 @@
       b.addEventListener('click', open);
       document.body.appendChild(b);
     }
+    const css = 'position:fixed;right:20px;bottom:20px;z-index:2147482000;cursor:pointer;padding:8px 16px;' +
+      `border-radius:999px;border:0;background:${P.mauve};color:${P.onAccent};font:700 13px/1 Lato,Arial,sans-serif;` +
+      'box-shadow:0 4px 14px rgba(0,0,0,.3);';
+    if (b.__css !== css) { b.__css = css; b.style.cssText = css; }
   }
 
-  setInterval(syncLauncher, 1000);
+  setInterval(() => { syncLauncher(); if (isOpen()) applyPalette(); }, 1000);
   syncLauncher();
 })();

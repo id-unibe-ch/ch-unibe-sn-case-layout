@@ -12,11 +12,27 @@
   </header>
 
   <section>
-    <label class="row switch">
-      <span>Dark theme</span>
-      <input type="checkbox" id="dark">
+    <label class="row">
+      <span>Theme</span>
+      <select id="theme">
+        <option value="macchiato">Catppuccin Macchiato (dark)</option>
+        <option value="latte">Catppuccin Latte (light)</option>
+        <option value="servicenow">ServiceNow default</option>
+      </select>
     </label>
-    <p class="hint">Classic UI pages always use the light theme.</p>
+    <p class="hint">Colours of the whole workspace. Classic UI pages always use ServiceNow's own theme.</p>
+  </section>
+
+  <section>
+    <h2>Ticket board</h2>
+    <label class="row switch">
+      <span>Show board button</span>
+      <input type="checkbox" id="boardButton">
+    </label>
+    <div class="row" style="margin-top:8px;cursor:default">
+      <button type="button" id="openBoard">Open board</button>
+    </div>
+    <p class="hint" id="boardHint">Your tickets as a Kanban board: Backlog, To-Do, In Progress, Waiting, Done. Drag a card to change the ticket. Also with Alt+Shift+K or the “Board” button bottom right.</p>
   </section>
 
   <section>
