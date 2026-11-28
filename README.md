@@ -102,7 +102,9 @@ in the workspace's navigation bar on the left (below the other icons), **Alt+Shi
 - Green cards: the caller acted last – the bar shows how long they have been waiting (same colours
   as in the lists).
 - **Click** a card for a preview with the latest message – reply from the caller, reply to the
-  customer or work note; without messages yet (new tickets) the customer's request; **double-click** (or *Open ticket*) to open it, **Ctrl/Cmd+click** or
+  customer or work note; without messages yet (new tickets) the customer's request. HTML emails are
+  shown as plain text (formatting and Outlook style definitions removed, quoted earlier messages cut
+  off); **double-click** (or *Open ticket*) to open it, **Ctrl/Cmd+click** or
   middle click for a new tab.
 - **Pin** a card (pin icon on the card or in the preview) to keep it at the top of its column.
   Pins are saved in this browser and released once the ticket is done (or no longer on the board).

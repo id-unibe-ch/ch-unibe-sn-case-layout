@@ -299,11 +299,51 @@
     return new Date(Number(y), Number(mo) - 1, Number(d), hour, Number(mi), Number(sec || 0)).getTime();
   }
 
+  // Plain text of a journal entry or description. HTML emails arrive either as HTML or – after
+  // ServiceNow stripped the tags – as text that still holds the content of their <style> block
+  // (Outlook: "<!-- /* Font Definitions */ @font-face {…} p.MsoNormal {…} -->"); both are cleaned up.
+  // Quoted earlier messages ("From: … Sent: …", "Am … schrieb …") are cut off.
+  const BLOCK_TAGS = /^(P|DIV|BR|LI|TR|H[1-6]|TABLE|BLOCKQUOTE|PRE|UL|OL|HR|SECTION|ARTICLE|HEADER|FOOTER)$/;
   function htmlToText(s) {
-    const raw = String(s || '').replace(/\[code\]|\[\/code\]/g, '');
-    if (!/<[a-z][^>]*>/i.test(raw)) return raw.trim();
-    const doc = new DOMParser().parseFromString(raw, 'text/html');
-    return (doc.body.textContent || '').trim();
+    let text = String(s || '').replace(/\[\/?code\]/g, '');
+    if (/<[a-z][^>]*>/i.test(text)) {
+      const doc = new DOMParser().parseFromString(text, 'text/html');
+      doc.querySelectorAll('style, script, head, title, meta, link, xml, template, noscript').forEach((n) => n.remove());
+      const out = [];
+      const walk = (n) => {
+        if (n.nodeType === 3) { out.push(n.nodeValue); return; }
+        if (n.nodeType !== 1) return;
+        const block = BLOCK_TAGS.test(n.tagName);
+        if (block) out.push('\n');
+        n.childNodes.forEach(walk);
+        if (block) out.push('\n');
+      };
+      walk(doc.body);
+      text = out.join('');
+    }
+    return cleanText(text);
+  }
+
+  const CSS_HINT = /mso-|MsoNormal|@font-face|@page|panose-|WordSection|\/\*\s*(Font|Style) Definitions/i;
+  const QUOTE_START = [
+    /^\s*-{2,}\s*(Original Message|Ursprüngliche Nachricht|Message d'origine)\s*-{2,}/im,
+    /^\s*_{8,}\s*$(?=\s*^\s*(From|Von|De)\s*:)/im,
+    /^\s*(From|Von|De)\s*:.*\n(.*\n){0,3}?\s*(Sent|Gesendet|Envoyé|Date|Datum)\s*:/im,
+    /^\s*(On|Am) .{6,120}(wrote|schrieb)[^\n]{0,80}:\s*$/im,
+  ];
+  function cleanText(text) {
+    let t = String(text).replace(/\r/g, '').replace(/\u00a0/g, ' ');
+    if (CSS_HINT.test(t)) {
+      t = t.replace(/<!--[\s\S]*?-->/g, ' ').replace(/<!--|-->/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ');
+      // CSS rules: selector or @-rule followed by { declarations } (repeated for nested @media)
+      for (let i = 0; i < 3; i++) t = t.replace(/(^|[\n;}])\s*[@.#a-zA-Z*][^{}\n]{0,200}\{[^{}]*\}/g, '$1');
+    }
+    // cut quoted earlier messages – only if there is new text before them
+    QUOTE_START.forEach((re) => {
+      const m = t.match(re);
+      if (m && t.slice(0, m.index).trim()) t = t.slice(0, m.index);
+    });
+    return t.split('\n').map((l) => l.replace(/[ \t]+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }
 
   function columnOf(t) {
