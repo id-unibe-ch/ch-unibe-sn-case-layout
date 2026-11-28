@@ -546,6 +546,7 @@
     .newmenu button { justify-content: flex-start; gap: 10px; height: 36px; border: 0; background: transparent; padding: 0 10px; }
     .newmenu button:hover, .newmenu button:focus-visible { background: var(--surface0); outline: none; }
     .newmenu .dot { width: 8px; height: 8px; border-radius: 50%; }
+    .newmenu .sep { height: 1px; margin: 4px 6px; background: var(--surface1); }
     .toast {
       position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: 600px;
       display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: 10px;
@@ -1672,6 +1673,16 @@
   // the new record (/now/sow/record/<table>/-1) – through the workspace's own router (history +
   // popstate, opens a workspace tab as usual); if the workspace doesn't react, the page is loaded
   // at that address.
+  // Types in the menu; a divider before the first entry with "group: 'itsm'"
+  const NEW_TYPES = [
+    { label: 'Incident', color: 'red', table: 'incident' },
+    { label: 'UniBe Case', color: 'blue', table: 'sn_customerservice_unibe_case' },
+    { label: 'ID Task', color: 'teal', table: 'u_id_task' },
+    { label: 'Problem', color: 'peach', table: 'problem', group: 'itsm' },
+    { label: 'Change', color: 'lavender', url: '/now/sow/create-change-request-page', group: 'itsm' },
+    { label: 'Demand', color: 'pink', table: 'dmn_demand', group: 'itsm' },
+  ].map((t) => ({ ...t, url: t.url || `/now/sow/record/${t.table}/-1` }));
+
   function newTicketMenu(anchor, side) {
     const root = dlg();
     let menu = root.querySelector('.newmenu');
@@ -1689,14 +1700,15 @@
     menu.__anchor = anchor;
     menu.textContent = '';
     menu.appendChild(el('div', 'head', 'New ticket'));
-    Object.entries(BOARD.tables).forEach(([table, cfg]) => {
+    NEW_TYPES.forEach((type, i) => {
+      if (type.group && type.group !== (NEW_TYPES[i - 1] || {}).group) menu.appendChild(el('div', 'sep'));
       const b = el('button', null);
       b.type = 'button';
       b.setAttribute('role', 'menuitem');
       const dot = el('span', 'dot');
-      dot.style.background = `var(--${cfg.color})`;
-      b.append(dot, el('span', null, cfg.label === 'Case' ? 'UniBe Case' : cfg.label));
-      b.addEventListener('click', () => { menu.hidden = true; newTicket(table); });
+      dot.style.background = `var(--${type.color})`;
+      b.append(dot, el('span', null, type.label));
+      b.addEventListener('click', () => { menu.hidden = true; newTicket(type); });
       menu.appendChild(b);
     });
     const r = anchor.getBoundingClientRect();
@@ -1706,18 +1718,21 @@
     menu.querySelector('button').focus();
   }
 
-  function newTicket(table) {
-    const url = `/now/sow/record/${table}/-1`;
+  function newTicket(type) {
+    const { url, table } = type;
     close();
     const before = location.pathname;
     const forms = () => deepQueryAll('now-record-form-section-column-layout').filter((f) => f.offsetParent);
     const old = new Set(forms());
+    const tabs = () => deepQueryAll('.sn-chrome-one-tab');
+    const oldTabs = new Set(tabs());
     history.pushState(history.state, '', url);
     window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
     // The workspace's router rewrites the address (…/-1_uid_<n>) and shows the new record; if
     // nothing happened after a moment, load the page at that address
     setTimeout(() => {
-      const shown = forms().some((f) => !old.has(f) && f.table === table);
+      // a new form of that table, or a new workspace tab (pages like the change wizard)
+      const shown = forms().some((f) => !old.has(f) && (!table || f.table === table)) || tabs().some((t) => !oldTabs.has(t));
       if (!shown && (location.pathname === url || location.pathname === before)) location.assign(url);
     }, 3000);
   }
