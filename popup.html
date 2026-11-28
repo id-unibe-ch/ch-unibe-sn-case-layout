@@ -118,6 +118,14 @@
     <p class="hint" id="listsHint">Adds the lists (prefixed “SN: ”) under Lists → My lists → Created by me. Open a ServiceNow tab first. Grouping: by assignment group (combined list: by type). Existing lists are skipped; only their grouping and position are updated. “Remove SN: lists” deletes all your lists starting with “SN: ”.</p>
   </section>
 
+  <section>
+    <h2>Development</h2>
+    <div class="row" style="cursor:default">
+      <button type="button" id="snapshot">Save layout snapshot</button>
+    </div>
+    <p class="hint" id="snapshotHint">Saves the structure of the open ServiceNow page (element names and CSS classes, no texts or field values) as a text file – for styling work on the extension.</p>
+  </section>
+
   <footer>
     <button type="button" id="reset">Reset to defaults</button>
     <span id="status" aria-live="polite"></span>

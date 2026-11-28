@@ -166,3 +166,23 @@ $('removeLists').addEventListener('click', async () => {
     btn.disabled = false;
   }
 });
+
+// ---- Layout snapshot (development) ----
+$('snapshot').addEventListener('click', async () => {
+  const hint = $('snapshotHint');
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'sncl:snapshot' });
+    if (!res || !res.ok) throw new Error((res && res.error) || 'No answer');
+    const kind = (res.text.match(/^path: \/now\/[^/]+\/([^/]+)/m) || [])[1] || 'page';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([res.text], { type: 'text/plain' }));
+    a.download = `sn-layout-${kind}-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')}.txt`;
+    a.click();
+    hint.textContent = `Saved ${a.download} (${Math.round(res.text.length / 1024)} KB).`;
+  } catch (e) {
+    hint.textContent = /Receiving end does not exist|Could not establish/.test(e.message)
+      ? 'Please open a ServiceNow workspace tab (serviceportal.unibe.ch) and try again.'
+      : e.message;
+  }
+});

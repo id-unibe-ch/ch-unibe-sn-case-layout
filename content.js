@@ -1471,6 +1471,79 @@
     window.postMessage({ type: `${d.type}:result`, nonce: d.nonce, ...reply }, location.origin);
   });
 
+  /* ---------- Layout snapshot (development) ---------- */
+
+  // Outline of the page's structure for styling work: element names, CSS classes and a few
+  // structural attributes, through all shadow roots – no texts, field values or other content.
+  // Repeated siblings with the same signature are collapsed. Saved as a text file from the popup.
+  const SNAP_ATTRS = ['name', 'role', 'slot', 'type', 'data-itemid', 'aria-selected', 'aria-expanded', 'component-id', 'data-sncl-cat'];
+  const SNAP_SKIP = /^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/;
+
+  function layoutSnapshot() {
+    const lines = [];
+    const MAX = 25000;
+    const anonymize = (v) => String(v).replace(/[0-9a-f]{32}/gi, '<id>').slice(0, 60);
+    const sig = (el) => {
+      const cls = [...el.classList].slice(0, 8).join('.');
+      const attrs = SNAP_ATTRS.filter((a) => el.hasAttribute(a)).map((a) => `[${a}=${anonymize(el.getAttribute(a))}]`).join('');
+      return `${el.tagName.toLowerCase()}${el.id ? `#${anonymize(el.id)}` : ''}${cls ? `.${cls}` : ''}${attrs}`;
+    };
+    const walkChildren = (children, depth) => {
+      let prev = null;
+      let run = 0;
+      const flush = (indent) => { if (run > 2) lines.push(`${indent}… ×${run - 2} more ${prev}`); };
+      for (const el of children) {
+        if (lines.length > MAX) return;
+        if (SNAP_SKIP.test(el.tagName) || /^ext-/.test(el.id || '')) continue;
+        const s = sig(el);
+        if (s === prev) {
+          run++;
+          if (run > 2) continue;
+        } else {
+          flush(' '.repeat(depth));
+          prev = s;
+          run = 1;
+        }
+        walk(el, depth, s);
+      }
+      flush(' '.repeat(depth));
+    };
+    const walk = (el, depth, s) => {
+      const styles = el.shadowRoot ? el.shadowRoot.querySelectorAll('style').length : 0;
+      lines.push(`${' '.repeat(depth)}${s}${el.shadowRoot ? ` {shadow${styles ? `, ${styles} style` : ''}}` : ''}`);
+      if (el.tagName === 'svg' || el.tagName === 'SVG' || el.tagName === 'IFRAME') return;
+      if (el.shadowRoot) walkChildren(el.shadowRoot.children, depth + 2);
+      walkChildren(el.children, depth + 1);
+    };
+    const vars = [];
+    try {
+      const sheet = document.getElementById('global-theme').sheet;
+      const rule = [...sheet.cssRules].find((r) => r.selectorText === ':root');
+      for (const name of rule.style) vars.push(`${name}: ${rule.style.getPropertyValue(name).trim()}`);
+    } catch (e) { vars.push('(theme variables not readable)'); }
+    walkChildren(document.body.children, 0);
+    return [
+      '# SN Case Layout – layout snapshot (structure only, no content)',
+      `path: ${anonymize(location.pathname).replace(/\/params\/.*$/, '/params/…')}`,
+      `viewport: ${window.innerWidth}x${window.innerHeight}`,
+      `theme: ${document.documentElement.getAttribute('data-sowcl-theme') || 'servicenow'}`,
+      '', '## :root variables (global-theme)', ...vars,
+      '', `## DOM${lines.length > MAX ? ' (cut off)' : ''}`, ...lines,
+    ].join('\n');
+  }
+
+  window.addEventListener('message', (ev) => {
+    const d = ev.data;
+    if (ev.source !== window || !d || d.type !== 'sncl:snapshot') return;
+    let reply;
+    try {
+      reply = { ok: true, text: layoutSnapshot() };
+    } catch (e) {
+      reply = { ok: false, error: e.message };
+    }
+    window.postMessage({ type: 'sncl:snapshot:result', nonce: d.nonce, ...reply }, location.origin);
+  });
+
   /* ---------- Workspace preferences ---------- */
 
   let prefsState = 'idle'; // idle → running → done

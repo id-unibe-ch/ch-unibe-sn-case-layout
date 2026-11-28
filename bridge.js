@@ -43,7 +43,7 @@
   // Popup → page: create or delete the predefined lists, open the ticket board. The actual REST
   // calls run in content.js / board.js (MAIN world), which have the ServiceNow session token.
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (!msg || !['sncl:add-lists', 'sncl:remove-lists', 'sncl:open-board'].includes(msg.type)) return false;
+    if (!msg || !['sncl:add-lists', 'sncl:remove-lists', 'sncl:open-board', 'sncl:snapshot'].includes(msg.type)) return false;
     const nonce = Math.random().toString(36).slice(2);
     const onReply = (ev) => {
       const d = ev.data;
