@@ -86,7 +86,7 @@ in the workspace's navigation bar on the left (below the other icons), **Alt+Shi
 | Column | Shows | Dropping a card here … |
 |---|---|---|
 | **Backlog** | Unassigned tickets in your groups | unassigns the ticket |
-| **To-Do** | Assigned to you, not answered by you yet (whatever its state – the service desk often sets *In Progress* when forwarding) | assigns it to you; the state is not set back |
+| **To-Do** | Assigned to you, not answered by you yet (whatever its state – the service desk often sets *In Progress* when forwarding) | asks for the queue (assignment group) and assigns it to you – another group moves the ticket there (work note `[moved to …]` added); the state is not set back |
 | **In Progress** | Assigned to you and answered by you (a reply to the customer) – or moved here | assigns it to you and sets the state to *In Progress* |
 | **Waiting** | Assigned to you, on hold / awaiting | asks for the state, the on hold reason and an optional reply to the customer |
 | **Done** | Assigned to you, resolved or closed in the last 1, 3, 7 or 14 days (choose in the column, default 7) | asks for the state, resolution code and resolution notes |

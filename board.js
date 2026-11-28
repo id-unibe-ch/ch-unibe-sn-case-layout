@@ -188,7 +188,7 @@
         table, id: val(r.sys_id), number: dv(r.number), title: dv(r.short_description),
         state: val(r.state), stateLabel, cat: active ? stateCategory(stateLabel) : 'done',
         priority: val(r.priority), priorityLabel: dv(r.priority),
-        assignee: val(r.assigned_to), assigneeName: dv(r.assigned_to), group: dv(r.assignment_group),
+        assignee: val(r.assigned_to), assigneeName: dv(r.assigned_to), group: dv(r.assignment_group), groupId: val(r.assignment_group),
         caller: BOARD.callerFields.map((f) => dv(r[f])).find(Boolean) || '',
         callerUser: BOARD.callerFields.map((f) => val(r[`${f}.user_name`])).find(Boolean) || '',
         updated: utc(val(r.sys_updated_on)), callerActed: val(r.u_last_action_from_caller) === 'true',
@@ -482,6 +482,7 @@
     .modal select { height: 36px; padding: 0 8px; }
     .modal textarea { min-height: 84px; padding: 8px; resize: vertical; }
     .modal .-invalid { border-color: var(--red); }
+    .modal .hint { font-size: 12px; color: var(--subtext1); margin-top: -6px; }
     .modal .err { font-size: 12px; font-weight: 700; color: var(--red); }
     .modal .err:empty { display: none; }
     .modal .actions { display: flex; gap: 8px; margin-top: 4px; }
@@ -928,6 +929,14 @@
     if (col === 'backlog') {
       patch.assigned_to = '';
     } else if (col === 'todo') {
+      // choose the queue (assignment group) – a different group moves the ticket there
+      const group = await askGroup(t);
+      if (!group) return; // cancelled
+      if (group.id !== t.groupId) {
+        patch.assigned_to = me();
+        patch.assignment_group = group.id;
+        patch.work_notes = `[moved to ${group.name}]`; // a group change needs a work note
+      }
       // the state is never set back to "New" (ServiceNow's state handling refuses that); a ticket on
       // hold is taken up again ("In Progress")
       if (t.cat === 'waiting') {
@@ -955,9 +964,12 @@
     S.busy = true;
     const cardEl = S.root.querySelector(`.card[data-id="${t.id}"]`);
     if (cardEl) cardEl.classList.add('-saving');
-    const { assigned_to: assignee, ...rest } = patch;
-    const steps = !Object.keys(patch).length ? [] // only the column changes (To-Do ↔ In Progress)
-      : 'assigned_to' in patch && Object.keys(rest).length ? [{ assigned_to: assignee }, rest] : [patch];
+    // assignment (with a group change and its work note – like "Assign to me" on the ticket) first
+    const ASSIGN = ['assigned_to', 'assignment_group', 'work_notes'];
+    const first = {};
+    const rest = {};
+    Object.entries(patch).forEach(([k, v]) => { (('assigned_to' in patch && ASSIGN.includes(k)) ? first : rest)[k] = v; });
+    const steps = [first, rest].filter((b) => Object.keys(b).length); // none: only the column changes
     let saved = 0;
     try {
       for (const body of steps) {
@@ -983,6 +995,91 @@
     }
   }
 
+  // The user's assignment groups (same rule as "Assign to me" in content.js) – loaded once
+  let myGroups = null;
+  async function loadMyGroups() {
+    if (myGroups) return myGroups;
+    const q = encodeURIComponent(`user=${me()}^group.active=true`);
+    const rows = await api(`/api/now/table/sys_user_grmember?sysparm_limit=500&sysparm_display_value=all&sysparm_fields=group,group.name,group.type&sysparm_query=${q}`);
+    myGroups = rows
+      .filter((m) => /Assignment Group/i.test(dv(m['group.type'])))
+      .map((m) => ({ id: val(m.group), name: dv(m['group.name']) }))
+      .filter((g) => g.id)
+      .sort((x, y) => x.name.localeCompare(y.name));
+    return myGroups;
+  }
+
+  // Dialog for To-Do: the queue (assignment group); resolves to { id, name } or null when cancelled
+  async function askGroup(t) {
+    let groups = [];
+    try {
+      groups = await loadMyGroups();
+    } catch (e) {
+      console.warn('[SN Case Layout] board: groups could not be read:', e);
+    }
+    const current = { id: t.groupId, name: t.group || 'Current group' };
+    const list = [current, ...groups.filter((g) => g.id !== t.groupId)];
+    const member = new Set(groups.map((g) => g.id));
+    return new Promise((resolve) => {
+      const mine = t.assignee === me();
+      const { form, err, finish } = openModal(t, 'Dropped on: To-Do', mine ? 'Move' : 'Assign to me', resolve, mine ? 'Move to To-Do' : 'Take the ticket');
+      const l = el('label');
+      const sel = el('select');
+      list.filter((g) => g.id).forEach((g) => {
+        const tag = g.id === t.groupId ? (member.has(g.id) ? ' (current)' : ' (current, not a member)') : '';
+        sel.appendChild(new Option(g.name + tag, g.id, false, g.id === t.groupId));
+      });
+      l.append(el('span', null, 'Queue (assignment group)'), sel);
+      const hint = el('div', 'hint', 'Another group moves the ticket there; the work note “[moved to …]” is added.');
+      form.insertBefore(l, err);
+      form.insertBefore(hint, err);
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const g = list.find((x) => x.id === sel.value);
+        finish(g || current);
+      });
+      sel.focus();
+    });
+  }
+
+  // Modal with the ticket header and the buttons Open ticket / Cancel / <okLabel>; the caller adds
+  // the fields before ".err" and handles "submit". finish(result) closes it and resolves.
+  function openModal(t, kicker, okLabel, resolve, title) {
+    const modal = S.root.querySelector('.modal');
+    modal.textContent = '';
+    const form = el('form');
+    form.noValidate = true;
+    const sub = el('div', 'sub');
+    sub.append(bubble(t.table), el('span', null, `${t.number} – ${t.title}`));
+    form.append(el('div', 'kicker', kicker));
+    if (title) form.appendChild(el('h3', null, title));
+    form.appendChild(sub);
+    const err = el('div', 'err');
+    const actions = el('div', 'actions');
+    const openBtn = el('button', 'open', 'Open ticket');
+    openBtn.type = 'button';
+    const cancel = el('button', null, 'Cancel');
+    cancel.type = 'button';
+    const ok = el('button', 'primary', okLabel);
+    ok.type = 'submit';
+    actions.append(openBtn, cancel, ok);
+    form.append(err, actions);
+    modal.appendChild(form);
+    modal.hidden = false;
+    const finish = (result) => {
+      modal.hidden = true;
+      modal.textContent = '';
+      document.removeEventListener('keydown', onKey, true);
+      resolve(result);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); finish(null); } };
+    document.addEventListener('keydown', onKey, true);
+    cancel.addEventListener('click', () => finish(null));
+    openBtn.addEventListener('click', () => { finish(null); openTicket(t); });
+    modal.onmousedown = (e) => { if (e.target === modal) finish(null); };
+    return { form, err, finish };
+  }
+
   // Dialog for Waiting / Done: target state and the fields ServiceNow asks for on the form (hold
   // reason; resolution code and notes) plus an optional reply to the customer (Waiting).
   // Resolves to the fields to patch, or null when cancelled.
@@ -999,22 +1096,15 @@
       .filter((f) => f.key === 'notes' || f.key === 'reply' || f.choices.length);
 
     return new Promise((resolve) => {
-      const modal = S.root.querySelector('.modal');
-      modal.textContent = '';
-      const form = el('form');
-      form.noValidate = true;
-      const sub = el('div', 'sub');
-      sub.append(bubble(t.table), el('span', null, `${t.number} – ${t.title}`));
-      form.append(el('div', 'kicker', `Dropped on: ${col === 'done' ? 'Done' : 'Waiting'}`),
-        el('h3', null, col === 'done' ? 'Resolve ticket' : 'Put ticket on hold'), sub);
-
+      const { form, err, finish } = openModal(t, `Dropped on: ${col === 'done' ? 'Done' : 'Waiting'}`,
+        col === 'done' ? 'Resolve' : 'Put on hold', resolve, col === 'done' ? 'Resolve ticket' : 'Put ticket on hold');
       const inputs = {};
       const addField = (key, label, control, required) => {
         const l = el('label');
         const span = el('span', null, label);
         span.appendChild(required ? el('span', 'req', ' *') : el('span', 'opt', ' (optional)'));
         l.append(span, control);
-        form.appendChild(l);
+        form.insertBefore(l, err);
         inputs[key] = control;
       };
       const select = (choices, selected, withNone) => {
@@ -1031,30 +1121,6 @@
       // codes / notes are only needed when resolving or closing, not when cancelling
       const needed = () => col === 'waiting' ||
         !CANCEL_RE.test((states.find((s) => s.value === inputs.state.value) || {}).label || '');
-      const err = el('div', 'err');
-      const actions = el('div', 'actions');
-      const openBtn = el('button', 'open', 'Open ticket');
-      openBtn.type = 'button';
-      const cancel = el('button', null, 'Cancel');
-      cancel.type = 'button';
-      const ok = el('button', 'primary', col === 'done' ? 'Resolve' : 'Put on hold');
-      ok.type = 'submit';
-      actions.append(openBtn, cancel, ok);
-      form.append(err, actions);
-      modal.appendChild(form);
-      modal.hidden = false;
-
-      const finish = (result) => {
-        modal.hidden = true;
-        modal.textContent = '';
-        document.removeEventListener('keydown', onKey, true);
-        resolve(result);
-      };
-      const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); finish(null); } };
-      document.addEventListener('keydown', onKey, true);
-      cancel.addEventListener('click', () => finish(null));
-      openBtn.addEventListener('click', () => { finish(null); openTicket(t); });
-      modal.addEventListener('mousedown', (e) => { if (e.target === modal) finish(null); });
       form.addEventListener('submit', (e) => {
         e.preventDefault();
         const out = { state: inputs.state.value };
