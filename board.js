@@ -1741,7 +1741,10 @@
     close();
     if (type.preset) {
       const value = await choiceValue(table, type.preset.field, type.preset.label);
-      if (value) url += `/params/query/${encodeURIComponent(`${type.preset.field}=${value}`)}`;
+      if (value) {
+        url += `/params/query/${encodeURIComponent(`${type.preset.field}=${value}`)}`;
+        if (type.label === 'Demand') store('demandValue', value); // content.js shows "Demand" for these cases
+      }
       else toast(`Category for ${type.label} not found – please choose it in the form.`, true);
     }
     const before = location.pathname;

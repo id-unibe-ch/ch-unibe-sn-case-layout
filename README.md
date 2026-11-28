@@ -141,9 +141,13 @@ they don't render correctly otherwise.
 **Modern layout** (on by default, with a Catppuccin theme) goes beyond the colours:
 
 - rounder buttons, fields (8 px) and cards (12 px) throughout the workspace
-- tickets: form sections as cards, the compose area as a card with the tabs as a segmented control,
-  activity entries as coloured cards – caller green, replies to the customer blue, work notes yellow
-  (the caller is recognised by name)
+- tickets: chips for type, state and priority next to the number (**Demand** for UniBe Cases with the
+  category *Idea / Demand*; a new one's workspace tab is called *New Demand*); the fields in thematic
+  cards – *Caller* (initials, name, email and phone on top), *Request*, *Status*, *Service*,
+  *Assignment*, *Watchers* – other fields stay in their sections; the compose area as a card with the
+  tabs as a segmented control; activity entries as coloured cards with profile circles – caller
+  green, replies to the customer blue, work notes yellow (the caller is recognised by name). After
+  turning the modern layout off, reload the page to put the fields back.
 - lists: priority as coloured chips, state as a pill, initials before people, shaded group rows,
   row hover; *My lists* entries rounded with the selected list highlighted
 

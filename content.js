@@ -298,6 +298,7 @@
     if (!fsr || !fsr.querySelector('.sn-form-column-layout-sections')) return;
     if (isNewRecord(form)) {
       if (!form.__sowclNew) { form.__sowclNew = true; restoreForm(fsr); }
+      headerChips(form, fsr, true);
       return;
     }
     form.__sowclNew = false;
@@ -1020,6 +1021,18 @@
         overflow: hidden; box-shadow: none !important;
       }
       header.sn-as-card-header { background: transparent !important; border: 0 !important; }
+      /* profile circle with initials instead of the coloured square */
+      .icon-area .icon[data-sncl-initials] {
+        width: 34px !important; height: 34px !important; border-radius: 50% !important; display: flex !important;
+        align-items: center; justify-content: center; background: ${P.surface0} !important;
+      }
+      .icon-area .icon[data-sncl-initials] > * { display: none !important; }
+      .icon-area .icon[data-sncl-initials]::after {
+        content: attr(data-sncl-initials); font: 700 12px Lato, Arial, sans-serif; color: ${P.text};
+      }
+      :host([data-sncl-kind="caller"]) .icon-area .icon[data-sncl-initials] { background: ${rgba(P.green, 0.32)} !important; }
+      :host([data-sncl-kind="reply"]) .icon-area .icon[data-sncl-initials] { background: ${rgba(P.mauve, 0.3)} !important; }
+      :host([data-sncl-kind="note"]) .icon-area .icon[data-sncl-initials] { background: ${rgba(P.yellow, 0.35)} !important; }
       ${kind('caller', P.green, P.dark ? 0.12 : 0.1)}
       ${kind('reply', P.blue, P.dark ? 0.1 : 0.08)}
       ${kind('note', P.yellow, P.dark ? 0.1 : 0.12)}
@@ -1047,12 +1060,201 @@
       if ((tile.getAttribute('data-sncl-kind') || '') !== kind) {
         if (kind) tile.setAttribute('data-sncl-kind', kind); else tile.removeAttribute('data-sncl-kind');
       }
+      const icon = sr.querySelector('.icon-area .icon');
+      if (icon) {
+        const v = P ? initials(((sr.querySelector('.title-text') || {}).textContent || '').trim()) : '';
+        if ((icon.getAttribute('data-sncl-initials') || '') !== v) {
+          if (v) icon.setAttribute('data-sncl-initials', v); else icon.removeAttribute('data-sncl-initials');
+        }
+      }
     });
+  }
+
+  // Form fields in thematic cards (in this order); fields of the form not listed stay in their
+  // sections. The fields are ServiceNow's own elements – they are only moved (as for the compose tabs).
+  const FIELD_CARDS = [
+    { id: 'caller', title: 'Caller', fields: ['caller_id', 'u_affected_user', 'contact'], person: true },
+    { id: 'request', title: 'Request', fields: ['short_description', 'number', 'contact_type', 'opened_by', 'opened_at'] },
+    { id: 'status', title: 'Status', fields: ['state', 'impact', 'urgency', 'priority'], grid: true },
+    { id: 'service', title: 'Service', fields: ['business_service', 'service_offering', 'cmdb_ci'] },
+    { id: 'assignment', title: 'Assignment', fields: ['assignment_group', 'assigned_to'] },
+    { id: 'watch', title: 'Watchers', fields: ['watch_list', 'work_notes_list'] },
+  ];
+
+  const CARDS_CSS = (P) => P ? `
+    .ext-sowcl-cards { display: flex; flex-direction: column; }
+    .ext-sowcl-card {
+      background: ${P.base}; border: 1px solid ${P.surface0}; border-radius: 12px; padding: 12px 14px 4px; margin: 0 0 12px;
+    }
+    .ext-sowcl-card[hidden] { display: none; }
+    .ext-sowcl-card > h2 {
+      margin: 2px 0 10px; font: 700 12px Lato, Arial, sans-serif; letter-spacing: .06em; text-transform: uppercase; color: ${P.subtext1};
+    }
+    .ext-sowcl-card > .body > [name] { display: block; margin-bottom: 12px; min-width: 0; }
+    .ext-sowcl-card.-grid > .body { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); column-gap: 12px; }
+    .ext-sowcl-person { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; min-width: 0; }
+    .ext-sowcl-person[hidden] { display: none; }
+    .ext-sowcl-person .av {
+      flex: none; width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+      background: ${rgba(P.green, 0.32)}; color: ${P.text}; font: 700 14px Lato, Arial, sans-serif;
+    }
+    .ext-sowcl-person .who { display: flex; flex-direction: column; min-width: 0; font-family: Lato, Arial, sans-serif; }
+    .ext-sowcl-person .name { font-weight: 700; color: ${P.text}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ext-sowcl-person a, .ext-sowcl-person .line { font-size: 13px; color: ${P.subtext1}; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ext-sowcl-person a { color: ${P.blue}; }
+  ` : '';
+
+  function groupFields(fsr) {
+    const parent = fsr.querySelector('.sn-form-column-layout-sections');
+    if (!parent) return;
+    let box = parent.querySelector(':scope > .ext-sowcl-cards');
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'ext-sowcl-cards';
+      makeParentTolerant(parent);
+      parent.prepend(box);
+    }
+    FIELD_CARDS.forEach((g) => {
+      let card = box.querySelector(`:scope > [data-group="${g.id}"]`);
+      if (!card) {
+        card = document.createElement('section');
+        card.className = `ext-sowcl-card${g.grid ? ' -grid' : ''}`;
+        card.dataset.group = g.id;
+        card.innerHTML = '<h2></h2><div class="body"></div>';
+        card.querySelector('h2').textContent = g.title;
+        box.appendChild(card);
+      }
+      const body = card.querySelector('.body');
+      g.fields.forEach((name) => {
+        const el = parent.querySelector(FIELD_SEL.replace('[name]', `[name="${name}"]`));
+        if (!el || el.closest('.ext-sowcl-card')) return;
+        const row = el.closest('.sn-section-form-row');
+        if (row) row.__sowclTouched = true;
+        makeParentTolerant(el.parentElement);
+        // keep the configured order also for fields that appear later
+        const next = g.fields.slice(g.fields.indexOf(name) + 1).map((n) => body.querySelector(`:scope > [name="${n}"]`)).find(Boolean);
+        body.insertBefore(el, next || null);
+      });
+      if (g.person) renderPerson(card, body);
+      const has = !!body.querySelector(':scope > [name]');
+      if (card.hidden === has) card.hidden = !has;
+    });
+  }
+
+  // Caller summary: initials, name, email and phone of the first filled person field
+  const people = new Map(); // sys_id → { at, user }
+  function renderPerson(card, body) {
+    const field = [...body.querySelectorAll(':scope > [name]')].find((f) => f.value && f.displayValue);
+    let box = card.querySelector(':scope > .ext-sowcl-person');
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'ext-sowcl-person';
+      box.innerHTML = '<span class="av"></span><span class="who"><span class="name"></span><a class="mail"></a><span class="line"></span></span>';
+      card.insertBefore(box, body);
+    }
+    box.hidden = !field;
+    if (!field) return;
+    const id = String(field.value);
+    let c = people.get(id);
+    if (!c && window.g_ck) {
+      c = { at: Date.now(), user: null };
+      people.set(id, c);
+      fetch(`/api/now/table/sys_user/${encodeURIComponent(id)}?sysparm_fields=email,phone,mobile_phone,title&sysparm_display_value=true`,
+        { headers: { Accept: 'application/json', 'X-UserToken': window.g_ck } })
+        .then((r) => (r.ok ? r.json() : null)).then((j) => { c.user = (j && j.result) || {}; }).catch(() => { c.user = {}; });
+    }
+    const u = (c && c.user) || {};
+    const name = String(field.displayValue).trim();
+    const set = (sel, text) => { const el = box.querySelector(sel); if (el.textContent !== text) el.textContent = text; el.hidden = !text; };
+    set('.av', initials(name));
+    set('.name', name);
+    set('.mail', u.email || '');
+    const mail = box.querySelector('.mail');
+    if (u.email && mail.getAttribute('href') !== `mailto:${u.email}`) mail.setAttribute('href', `mailto:${u.email}`);
+    set('.line', [u.phone || u.mobile_phone, u.title].filter(Boolean).join(' · '));
+  }
+
+  // Header: chips for type (Demand = UniBe Case with category "Idea / Demand"), state and priority
+  // next to the number; a new Demand's workspace tab is called "New Demand"
+  const TYPE_CHIPS = {
+    incident: ['Incident', 'red'], sn_customerservice_unibe_case: ['UniBe Case', 'blue'], u_id_task: ['ID Task', 'teal'],
+    problem: ['Problem', 'peach'], change_request: ['Change', 'lavender'],
+  };
+  const demandValue = () => { try { return JSON.parse(localStorage.getItem('sncl.board.demandValue')) || ''; } catch (e) { return ''; } };
+  function isDemand(form, isNew) {
+    if (form.table !== 'sn_customerservice_unibe_case') return false;
+    const dv = demandValue();
+    if (isNew) {
+      const q = decodeURIComponent(location.pathname);
+      return dv ? q.includes(`category=${dv}`) : /category=[^/^]*demand/i.test(q);
+    }
+    const info = reminders.get(form.sysId);
+    const cat = info && info.category;
+    return !!cat && (dv ? cat === dv : /demand/i.test(cat));
+  }
+
+  const HEAD_CSS = (P) => P ? `
+    .ext-sowcl-headchips { display: inline-flex; align-items: center; gap: 8px; margin-left: 12px; vertical-align: middle; font-family: Lato, Arial, sans-serif; }
+    .ext-sowcl-headchips > span { font-size: 12px; font-weight: 700; padding: 2px 10px; border-radius: 999px; white-space: nowrap; color: ${P.text}; }
+    .ext-sowcl-headchips .type { display: inline-flex; align-items: center; gap: 6px; padding-left: 8px; }
+    .ext-sowcl-headchips .type::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+    .ext-sowcl-headchips .state { background: ${rgba(P.blue, 0.22)}; }
+    .ext-sowcl-headchips .prio { border-radius: 6px; padding: 1px 8px; background: ${P.surface0}; color: ${P.subtext1}; }
+    .ext-sowcl-headchips .prio.p1 { background: ${P.red}; color: ${P.onAccent}; }
+    .ext-sowcl-headchips .prio.p2 { background: ${rgba(P.peach, 0.3)}; color: ${P.text}; }
+    .ext-sowcl-headchips .prio.p3 { background: ${rgba(P.yellow, 0.3)}; color: ${P.text}; }
+  ` : '';
+
+  function headerChips(form, fsr, isNew) {
+    const P = makeoverPalette();
+    const tabset = form.closest('now-uxf-tab-set');
+    const root = tabset && tabset.getRootNode();
+    const heading = root && root.querySelector && root.querySelector('now-heading#item-primary_field');
+    if (!heading || !heading.parentElement) return;
+    ensureStyle(root, HEAD_CSS(P), MAKEOVER_ID);
+    let chips = heading.parentElement.querySelector(':scope > .ext-sowcl-headchips');
+    if (!P) { if (chips) chips.remove(); return; }
+    if (!chips) {
+      chips = document.createElement('span');
+      chips.className = 'ext-sowcl-headchips';
+      makeParentTolerant(heading.parentElement);
+      heading.insertAdjacentElement('afterend', chips);
+    }
+    const demand = isDemand(form, isNew);
+    const [label, color] = demand ? ['Demand', 'pink'] : TYPE_CHIPS[form.table] || [];
+    const state = !isNew && fsr.querySelector('[name="state"]');
+    const prio = !isNew && fsr.querySelector('[name="priority"]');
+    const pv = prio && String(prio.value || '').match(/^\d/);
+    const items = [
+      label && { cls: 'type', text: label, bg: rgba(P[color], 0.16), c: P[color] },
+      state && state.displayValue && { cls: 'state', text: String(state.displayValue) },
+      pv && { cls: `prio p${pv[0]}`, text: `P${pv[0]}` },
+    ].filter(Boolean);
+    const sig = items.map((i) => `${i.cls}:${i.text}`).join('|');
+    if (chips.__sig !== sig) {
+      chips.__sig = sig;
+      chips.textContent = '';
+      items.forEach((i) => {
+        const span = document.createElement('span');
+        span.className = i.cls;
+        span.textContent = i.text;
+        if (i.c) { span.style.setProperty('--c', i.c); span.style.background = i.bg; span.style.border = `1px solid ${rgba(i.c, 0.45)}`; }
+        chips.appendChild(span);
+      });
+    }
+    // a new Demand: rename its workspace tab ("Create New UniBe Case" → "New Demand")
+    if (isNew && demand && form.offsetParent) {
+      deepQueryAll('a.sn-chrome-one-tab.is-selected .sn-chrome-one-tab-label').forEach((l) => {
+        if (l.textContent !== 'New Demand') l.textContent = 'New Demand';
+      });
+    }
   }
 
   function makeoverRecord(form, fsr, container, compose, activity) {
     const P = makeoverPalette();
-    ensureStyle(fsr, FORM_CSS(P), MAKEOVER_ID);
+    ensureStyle(fsr, FORM_CSS(P) + CARDS_CSS(P), MAKEOVER_ID);
+    if (P) groupFields(fsr);
+    headerChips(form, fsr, false);
     if (container.shadowRoot) ensureStyle(container.shadowRoot, PANES_CSS(P), MAKEOVER_ID);
     if (compose && compose.shadowRoot) {
       ensureStyle(compose.shadowRoot, COMPOSE_MAKEOVER_CSS(P), MAKEOVER_ID);
@@ -1387,8 +1589,12 @@
     .ext-sowcl-groups .tag.-warn { color: rgb(var(--now-color_alert--warning-3, 184, 107, 0)); }
   `;
 
+  // A form field in its section or in one of the make-over cards
+  const formField = (fsr, name) =>
+    fsr.querySelector(`.sn-section-form-column > [name="${name}"], .ext-sowcl-card > .body > [name="${name}"]`);
+
   function renderAssignee(form, fsr) {
-    const assigned = fsr.querySelector('.sn-section-form-column > [name="assigned_to"]');
+    const assigned = formField(fsr, 'assigned_to');
     const tabset = form.closest('now-uxf-tab-set');
     const bar = tabset && tabset.shadowRoot && tabset.shadowRoot.querySelector('.tabset-tabs');
     if (!assigned || !bar) return;
@@ -1406,7 +1612,7 @@
       });
       bar.appendChild(badge);
     }
-    const group = fsr.querySelector('.sn-section-form-column > [name="assignment_group"]');
+    const group = formField(fsr, 'assignment_group');
     const me = window.NOW && window.NOW.user && window.NOW.user.userID;
     const value = assigned.value || '';
     const name = assigned.displayValue || '';
@@ -1436,12 +1642,13 @@
     const c = reminders.get(sysId);
     if (c && (c.pending || Date.now() - c.at < 60000)) return c;
     reminders.set(sysId, { ...(c || {}), at: Date.now(), pending: true });
-    fetch(`/api/now/table/${encodeURIComponent(table)}/${encodeURIComponent(sysId)}?sysparm_fields=follow_up,active`,
+    fetch(`/api/now/table/${encodeURIComponent(table)}/${encodeURIComponent(sysId)}?sysparm_fields=follow_up,active,category`,
       { headers: { Accept: 'application/json', 'X-UserToken': window.g_ck } })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`read ${r.status}`))))
       .then(({ result }) => reminders.set(sysId, {
         at: Date.now(), loaded: true, active: result.active === 'true',
         followUp: Date.parse(String(result.follow_up || '').replace(' ', 'T') + 'Z') || 0, // UTC
+        category: result.category || '',
       }))
       .catch(() => reminders.set(sysId, { at: Date.now(), loaded: false }));
     return c || null;
@@ -1508,7 +1715,7 @@
     const token = window.g_ck;
     if (!me || !token) return;
     const headers = { Accept: 'application/json', 'X-UserToken': token };
-    const current = fsr.querySelector('.sn-section-form-column > [name="assignment_group"]');
+    const current = formField(fsr, 'assignment_group');
     const currentId = (current && current.value) || '';
     let groups;
     try {
