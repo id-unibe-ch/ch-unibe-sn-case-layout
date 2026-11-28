@@ -8,10 +8,11 @@
  *  - Hide the "Email" tab (optional, see popup)
  *  - Initial width of the left pane and pre-selected activity filter
  *  - Lists: wrapped column text limited to 2 lines, rows with a caller reply highlighted,
- *    groups expanded; imported lists shown under category headings in the Lists sidebar
+ *    ServiceNow's value highlights shown as plain text, groups expanded; imported lists shown under category headings in the Lists sidebar
  *  - Keep the required workspace preferences (ribbon, sidebar, activity expansion, lazy loading)
  *    and optionally the English UI language
- *  - Optional dark theme (popup setting; never on classic UI pages)
+ *  - Optional Catppuccin theme, Latte (light) or Macchiato (dark) (popup setting; never on classic UI pages)
+ *  - New records (not saved yet) are left untouched, so every field stays available
  *
  * Runs in the MAIN world (access to component properties such as .value / .table).
  */
@@ -70,6 +71,10 @@
     expandGroups: true,
     // Bar colour by days since "Updated": ≤ green → green, ≤ yellow → yellow, older → red
     callerReplyAge: { green: 2, yellow: 10 },
+    // Show ServiceNow's coloured value highlights in list cells as plain text
+    plainHighlights: true,
+    // Modern layout (cards, segmented tabs, coloured activity, list chips) – with a Catppuccin theme
+    makeover: true,
     /*
      * Per table (see URL /now/sow/record/<table>/…):
      *   tabs:          additional tabs in the centre; per tab "sections" (headings as RegExp)
@@ -241,7 +246,7 @@
     .ext-sowcl-desc > .body img { max-width: 100%; height: auto; }
     .ext-sowcl-desc > .body table { border-collapse: collapse; max-width: 100%; }
     .ext-sowcl-desc > .body .empty { color: rgb(var(--now-color_text--tertiary, 110, 118, 122)); font-style: italic; }
-    :host-context(html[data-sowcl-dark]) .ext-sowcl-desc > .body * { color: inherit !important; background-color: transparent !important; }
+    :host-context(html[data-sowcl-theme]) .ext-sowcl-desc > .body * { color: inherit !important; background-color: transparent !important; }
   `;
 
 
@@ -267,9 +272,36 @@
       (l.tabs || []).some((t) => (t.sections || []).some((re) => titles.some((ti) => re.test(ti))))) || null;
   }
 
+  // A record that has not been saved yet (URL /record/<table>/-1_uid_1/…) has no activity stream
+  // and no compose area – the hidden and moved fields would be unreachable there. The form already
+  // carries a generated sys_id, so the URL decides: it belongs to the visible form; a form in a
+  // background workspace tab keeps what was found while it was visible.
+  function isNewRecord(form) {
+    if (typeof form.sysId === 'string' && form.sysId.startsWith('-1')) return true;
+    if (form.offsetParent) form.__sowclIsNew = /\/record\/[^/]+\/-1(?:[_/]|$)/.test(location.pathname);
+    return !!form.__sowclIsNew;
+  }
+
+  // Show fields again that were hidden on this form before (e.g. the form element is reused)
+  function restoreForm(fsr) {
+    fsr.querySelectorAll(FIELD_SEL).forEach((el) => {
+      if (el.__sowclHidden) { el.__sowclHidden = false; el.style.removeProperty('display'); }
+    });
+    fsr.querySelectorAll('.sn-section-form-row').forEach((row) => {
+      if (row.__sowclTouched) { row.__sowclTouched = false; row.style.removeProperty('min-height'); }
+    });
+    fsr.querySelectorAll('.sn-section-form-row, section.sn-section').forEach((n) => { if (n.__sowclHiddenByUs) setHidden(n, false); });
+  }
+
   function processForm(form) {
     const fsr = form.shadowRoot;
     if (!fsr || !fsr.querySelector('.sn-form-column-layout-sections')) return;
+    if (isNewRecord(form)) {
+      if (!form.__sowclNew) { form.__sowclNew = true; restoreForm(fsr); }
+      headerChips(form, fsr, true);
+      return;
+    }
+    form.__sowclNew = false;
     const layout = resolveLayout(form) || { tabs: [] };
 
     const container =
@@ -284,6 +316,7 @@
       if (!el) return;
       const row = el.closest('.sn-section-form-row');
       if (row) row.__sowclTouched = true;
+      el.__sowclHidden = true;
       if (el.style.display !== 'none') el.style.setProperty('display', 'none', 'important');
     });
 
@@ -305,6 +338,9 @@
     // 6) Initial pane width and activity filter (once per record page)
     initPaneWidth(container);
     if (activity && activity.shadowRoot) initActivityFilter(activity);
+
+    // 7) Modern layout (make-over)
+    makeoverRecord(form, fsr, container, compose, activity);
   }
 
   // User settings from the popup (fallback: CFG defaults). The raw string doubles as a version
@@ -319,6 +355,8 @@
         descriptionAtBottom: typeof c.descriptionAtBottom === 'boolean' ? c.descriptionAtBottom : CFG.descriptionAtBottom,
         showEmailTab: typeof c.showEmailTab === 'boolean' ? c.showEmailTab : CFG.showEmailTab,
         markCallerReplies: typeof c.markCallerReplies === 'boolean' ? c.markCallerReplies : CFG.markCallerReplies,
+        plainHighlights: typeof c.plainHighlights === 'boolean' ? c.plainHighlights : CFG.plainHighlights,
+        makeover: typeof c.makeover === 'boolean' ? c.makeover : CFG.makeover,
         startTab: ['work_notes', 'comments'].includes(c.startTab) ? c.startTab : CFG.startTab,
         paneWidth: Number.isFinite(c.paneWidth) ? c.paneWidth : CFG.leftPaneWidth,
         filterEnabled: typeof c.filterEnabled === 'boolean' ? c.filterEnabled : CFG.activityFilter,
@@ -380,6 +418,7 @@
   }
 
   function setHidden(el, hidden) {
+    el.__sowclHiddenByUs = hidden;
     const is = el.style.display === 'none';
     if (hidden && !is) el.style.setProperty('display', 'none', 'important');
     else if (!hidden && is) el.style.removeProperty('display');
@@ -675,7 +714,7 @@
       .filter((b) => b.offsetParent !== null && b.getBoundingClientRect().width > 0);
     if (!visible.length) return;
     const o = options.getBoundingClientRect();
-    const left = Math.round(Math.max(...visible.map((b) => b.getBoundingClientRect().right)) - o.left + 24);
+    const left = Math.round(Math.max(...visible.map((b) => b.getBoundingClientRect().right)) - o.left + (makeoverPalette() ? 8 : 24));
     const top = Math.round(visible[0].getBoundingClientRect().top - o.top);
     if (bar.style.left !== left + 'px') bar.style.left = left + 'px';
     if (bar.style.top !== top + 'px') bar.style.top = top + 'px';
@@ -714,16 +753,28 @@
     });
   }
 
-  /* ---------- Dark theme ----------
+  /* ---------- Theme (Catppuccin) ----------
    * Next Experience defines all colours as RGB-triplet variables on :root (style#global-theme).
-   * They apply across all shadow DOMs. For the dark theme, neutral colours are inverted in
-   * lightness; accent and chrome colours are mapped to the Tailwind "cyan" palette.
-   * Status colours (ok/warning/critical) remain unchanged.
-   * Active as soon as <html data-sowcl-dark> is set (toggled via the extension icon).
+   * They apply across all shadow DOMs. Our themes replace them with a Catppuccin palette
+   * (palette.js – Latte = light, Macchiato = dark):
+   *  - neutral colours follow the palette's neutral ramp by lightness: white → Base, light greys →
+   *    Mantle / Crust / Surface, mid greys → Overlay, dark greys → Subtext / Text
+   *  - ServiceNow's brand colours (green/teal/blue buttons, links, selections) → Mauve
+   *  - other colours (status, charts, tags) → the Catppuccin colour of the nearest hue,
+   *    very light ones as a tint of it
+   *  - chrome (header, workspace tabs, left navigation) → Crust / Mantle with Text
+   * Active while <html data-sowcl-theme="latte|macchiato"> is set (popup setting; bridge.js never
+   * sets it on classic UI pages).
    */
-  const DARK_EXCLUDE = /chrome|unified-nav|polaris-header|navigator|toolbar-nav|canvas-toolbar/;
-  const DARK_STYLE_ID = 'ext-sowcl-dark';
-  let darkSig = '';
+  const PALETTES = window.SNCL_PALETTES || {};
+  const CHROME_VARS = /chrome|unified-nav|polaris-header|navigator|toolbar-nav|canvas-toolbar/;
+  const THEME_STYLE_ID = 'ext-sowcl-theme';
+  let themeSig = '';
+
+  const currentTheme = () => {
+    const name = document.documentElement.getAttribute('data-sowcl-theme');
+    return PALETTES[name] ? name : null;
+  };
 
   function rgb2hsl(r, g, b) {
     r /= 255; g /= 255; b /= 255;
@@ -739,41 +790,58 @@
     return [h, s, l];
   }
 
-  function hsl2rgb(h, s, l) {
-    if (!s) { const v = Math.round(l * 255); return [v, v, v]; }
-    const q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
-    const f = (t) => {
-      if (t < 0) t += 1;
-      if (t > 1) t -= 1;
-      return t < 1 / 6 ? p + (q - p) * 6 * t : t < 1 / 2 ? q : t < 2 / 3 ? p + (q - p) * (2 / 3 - t) * 6 : p;
-    };
-    return [f(h + 1 / 3), f(h), f(h - 1 / 3)].map((x) => Math.round(x * 255));
+  const hex2rgb = (hex) => {
+    const n = parseInt(hex.slice(1), 16);
+    return [n >> 16, (n >> 8) & 255, n & 255];
+  };
+  // t = 0 → a, t = 1 → b
+  const mixRgb = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+
+  // Lightness in the Coral theme → neutral of the palette (interpolated between the steps)
+  const RAMP = [[1, 'base'], [0.965, 'mantle'], [0.93, 'crust'], [0.86, 'surface0'], [0.8, 'surface1'],
+    [0.73, 'surface2'], [0.64, 'overlay0'], [0.56, 'overlay1'], [0.48, 'overlay2'], [0.4, 'subtext0'],
+    [0.3, 'subtext1'], [0.12, 'text']];
+
+  function neutralColor(P, l) {
+    for (let i = 1; i < RAMP.length; i++) {
+      const [hi, upper] = RAMP[i - 1];
+      const [lo, lower] = RAMP[i];
+      if (l >= lo) return mixRgb(hex2rgb(P[lower]), hex2rgb(P[upper]), (l - lo) / (hi - lo));
+    }
+    return hex2rgb(P.text);
   }
 
-  // Tailwind CSS – "cyan" colour palette
-  const CYAN = {
-    50: '236,254,255', 100: '207,250,254', 200: '165,243,252', 300: '103,232,249', 400: '34,211,238',
-    500: '6,182,212', 600: '8,145,178', 700: '14,116,144', 800: '21,94,117', 900: '22,78,99', 950: '8,51,68',
-  };
-  // Status/data colours keep their meaning (green = ok, red = critical …)
+  // Catppuccin accent closest in hue (the hues come from the palette itself)
+  const ACCENTS = ['red', 'peach', 'yellow', 'green', 'teal', 'sky', 'blue', 'mauve', 'pink'];
+  function nearestAccent(P, hue) {
+    let best = 'mauve', dist = 361;
+    ACCENTS.forEach((k) => {
+      const d = Math.abs(rgb2hsl(...hex2rgb(P[k]))[0] * 360 - hue);
+      const dd = Math.min(d, 360 - d);
+      if (dd < dist) { dist = dd; best = k; }
+    });
+    return best;
+  }
+
+  // Status/data colours keep their meaning (green = ok, red = critical …) – nearest hue instead of Mauve
   const STATUS = /positive|success|warning|critical|alert|moderate|destructive|error|info|presence|grouped|high|low|chart|viz|visuali|avatar|tag|badge|highlight/;
-  // Fixed mapping for the "chrome" areas (header, workspace tabs, left navigation)
+  // Chrome variables with a fixed palette colour (some are not defined in the theme at all)
   const CHROME_FIXED = {
-    '--now-unified-nav_header--background-color': CYAN[950],
-    '--now-color_chrome--brand-10': CYAN[950],
-    '--now-navigation-page_tabs_container--primary--background-color': CYAN[900],
-    '--now-toolbar-nav--background-color-start': CYAN[950],
-    '--now-toolbar-nav--background-color-middle': CYAN[950],
-    '--now-toolbar-nav--background-color-end': CYAN[900],
-    // left navigation bar (not defined in the theme, would otherwise fall back to inverted neutrals)
-    '--now-canvas-toolbar-button--color': CYAN[200],
-    '--now-canvas-toolbar-button--color--focus': CYAN[50],
-    '--now-canvas-toolbar-button--background-color--hover': CYAN[800],
-    '--now-canvas-toolbar-button--background-color--active': CYAN[700],
-    '--now-canvas-toolbar-button--border-color--active': CYAN[300],
-    '--now-canvas-toolbar-overflow-menu-background-color--hover': CYAN[800],
-    '--now-canvas-toolbar-overflow-item--background-color--active': CYAN[700],
-    '--now-canvas-toolbar-overflow-item--color--active': CYAN[50],
+    '--now-unified-nav_header--background-color': 'crust',
+    '--now-color_chrome--brand-10': 'crust',
+    '--now-navigation-page_tabs_container--primary--background-color': 'mantle',
+    '--now-toolbar-nav--background-color-start': 'crust',
+    '--now-toolbar-nav--background-color-middle': 'crust',
+    '--now-toolbar-nav--background-color-end': 'mantle',
+    // left navigation bar
+    '--now-canvas-toolbar-button--color': 'subtext0',
+    '--now-canvas-toolbar-button--color--focus': 'text',
+    '--now-canvas-toolbar-button--background-color--hover': 'surface0',
+    '--now-canvas-toolbar-button--background-color--active': 'surface1',
+    '--now-canvas-toolbar-button--border-color--active': 'mauve',
+    '--now-canvas-toolbar-overflow-menu-background-color--hover': 'surface0',
+    '--now-canvas-toolbar-overflow-item--background-color--active': 'surface1',
+    '--now-canvas-toolbar-overflow-item--color--active': 'text',
   };
 
   function isAccentForeground(name) {
@@ -784,99 +852,525 @@
   const isBgName = (n) => /background|-bg|fill|surface|gradient|border|divider|backdrop|shadow|start|middle|end$/.test(n);
   const isStateName = (n) => /hover|active|selected|opened|pinned|pressed|focus/.test(n);
 
-  // Chrome areas: dark cyan backgrounds, light text/icons
-  function chromeColor(name, s, l) {
-    if (CHROME_FIXED[name]) return CHROME_FIXED[name];
+  function chromeColor(P, name, l) {
+    if (CHROME_FIXED[name]) return hex2rgb(P[CHROME_FIXED[name]]);
     if (isBgName(name)) {
-      if (isStateName(name)) return l > 0.6 ? CYAN[700] : CYAN[800];
-      return l < 0.2 ? CYAN[950] : CYAN[900];
+      if (isStateName(name)) return hex2rgb(P[l > 0.6 ? 'surface1' : 'surface0']);
+      return hex2rgb(P[l < 0.2 ? 'crust' : 'mantle']);
     }
-    if (s < 0.3 && l > 0.7) return null; // white/light text stays
-    return l > 0.5 ? CYAN[100] : CYAN[300];
+    return hex2rgb(P[l > 0.6 ? 'text' : 'subtext0']);
   }
 
-  // Accent colours (green/blue/teal) in the work area → cyan
-  function accentColor(name, l) {
-    if (/--color/.test(name) && !isBgName(name) && !/--now-color[_-]/.test(name)) {
-      return l > 0.75 ? CYAN[200] : CYAN[400]; // text, links, active tabs: light & readable
-    }
-    if (l < 0.2) return CYAN[800];
-    if (l < 0.45) return CYAN[600]; // buttons, pills (white text stays readable)
-    if (l < 0.65) return CYAN[500];
-    return CYAN[300];
-  }
-
-  function darkValue(name, rgb) {
+  function themeValue(P, name, rgb) {
     const [h, s, l] = rgb2hsl(...rgb);
-    const hue = h * 360;
-    if (DARK_EXCLUDE.test(name) || CHROME_FIXED[name]) return chromeColor(name, s, l);
-    const accent = s > 0.3 && l > 0.2 && l < 0.8;
-    if (accent) {
-      if (STATUS.test(name)) return null;
-      return hue >= 60 && hue <= 215 ? accentColor(name, l) : null;
+    if (CHROME_VARS.test(name) || CHROME_FIXED[name]) return chromeColor(P, name, l);
+    if (isAccentForeground(name)) return hex2rgb(P.onAccent); // e.g. text on a primary button
+    if (s > 0.25 && l > 0.12 && l < 0.97) {
+      const hue = h * 360;
+      const key = !STATUS.test(name) && hue >= 60 && hue <= 215 ? 'mauve' : nearestAccent(P, hue);
+      const c = hex2rgb(P[key]);
+      // very light colours are backgrounds (selected rows, alert boxes) → tint of the accent
+      return l >= 0.8 ? mixRgb(hex2rgb(P.base), c, 0.2) : c;
     }
-    if (isAccentForeground(name)) return null; // e.g. white text on a primary button
-    // neutral colour: invert lightness, tint slightly towards cyan
-    const [r, g, b] = hsl2rgb(s < 0.12 ? 190 / 360 : h, Math.min(s, 0.18), 0.08 + (1 - l) * 0.86);
-    return `${r},${g},${b}`;
+    return neutralColor(P, l);
   }
 
-  function buildDarkTheme() {
+  function buildTheme(name) {
+    const P = PALETTES[name];
     const themeEl = document.getElementById('global-theme');
     const sheet = themeEl && themeEl.sheet;
     if (!sheet) return;
     let rule;
     try { rule = [...sheet.cssRules].find((r) => r.selectorText === ':root'); } catch (e) { return; }
     if (!rule) return;
-    const sig = rule.style.length + ':' + rule.cssText.length;
-    if (sig === darkSig && document.getElementById(DARK_STYLE_ID)) return;
-    darkSig = sig;
+    const mk = userConfig().makeover;
+    const sig = `${name}:${mk}:${rule.style.length}:${rule.cssText.length}`;
+    if (sig === themeSig && document.getElementById(THEME_STYLE_ID)) return;
+    themeSig = sig;
 
     const decl = [];
-    for (const name of rule.style) {
-      const m = rule.style.getPropertyValue(name).trim().match(/^(\d+)\s*,\s*(\d+)\s*,\s*(\d+)$/);
+    for (const prop of rule.style) {
+      const value = rule.style.getPropertyValue(prop).trim();
+      if (mk && /radius/.test(prop)) {
+        const r = makeoverRadius(prop, value);
+        if (r) decl.push(`${prop}:${r}`);
+        continue;
+      }
+      const m = value.match(/^(\d+)\s*,\s*(\d+)\s*,\s*(\d+)$/);
       if (!m) continue;
-      const v = darkValue(name, [+m[1], +m[2], +m[3]]);
-      if (v) decl.push(`${name}:${v}`);
+      decl.push(`${prop}:${themeValue(P, prop, [+m[1], +m[2], +m[3]]).join(',')}`);
     }
     // set fixed chrome colours even if the theme does not define the variable
     const seen = new Set(decl.map((d) => d.split(':')[0]));
-    Object.entries(CHROME_FIXED).forEach(([n, v]) => { if (!seen.has(n)) decl.push(`${n}:${v}`); });
-    let st = document.getElementById(DARK_STYLE_ID);
+    Object.entries(CHROME_FIXED).forEach(([n, k]) => { if (!seen.has(n)) decl.push(`${n}:${hex2rgb(P[k]).join(',')}`); });
+    let st = document.getElementById(THEME_STYLE_ID);
     if (!st) {
       st = document.createElement('style');
-      st.id = DARK_STYLE_ID;
+      st.id = THEME_STYLE_ID;
       document.head.appendChild(st);
     }
-    st.textContent = `html[data-sowcl-dark]:root{color-scheme:dark;${decl.join(';')}}`;
+    st.textContent = `html[data-sowcl-theme="${name}"]:root{color-scheme:${P.dark ? 'dark' : 'light'};${decl.join(';')}}`;
   }
 
   // Rich-text editors (TinyMCE) run in iframes – the variables do not apply there
-  function themeEditorIframes(dark) {
+  function editorFrameCss(name) {
+    if (!name) return '';
     const cs = getComputedStyle(document.documentElement);
     const bg = cs.getPropertyValue('--now-color_background--primary').trim() || '255,255,255';
     const fg = cs.getPropertyValue('--now-color_text--primary').trim() || '16,23,26';
-    const css = `html,body{background:rgb(${bg}) !important;color:rgb(${fg}) !important;} a{color:rgb(34,211,238);}`;
-    deepQueryAll('iframe').forEach((f) => {
-      let doc;
-      try { doc = f.contentDocument; } catch (e) { return; }
-      if (!doc || !doc.head) return;
-      let st = doc.getElementById(DARK_STYLE_ID);
-      if (!dark) { if (st) st.remove(); return; }
-      if (!st) {
-        st = doc.createElement('style');
-        st.id = DARK_STYLE_ID;
-        doc.head.appendChild(st);
+    return `html,body{background:rgb(${bg}) !important;color:rgb(${fg}) !important;} a{color:${PALETTES[name].blue};}`;
+  }
+
+  // The theme sets color-scheme: dark on the page; Chrome paints a "light" iframe document on an
+  // opaque white canvas when the schemes differ. With color-scheme: light on the iframe element the
+  // canvas stays transparent and the element's own (theme) background shows until the editor's
+  // document is styled.
+  function styleEditorFrame(f, css) {
+    const frameStyle = css ? 'light' : '';
+    if (f.style.colorScheme !== frameStyle) f.style.colorScheme = frameStyle;
+    const bg = css ? 'rgb(var(--now-color_background--primary))' : '';
+    if (f.style.backgroundColor !== bg) f.style.backgroundColor = bg;
+    let doc;
+    try { doc = f.contentDocument; } catch (e) { return; }
+    const head = doc && (doc.head || doc.documentElement);
+    if (!head) return;
+    let st = doc.getElementById(THEME_STYLE_ID);
+    if (!css) { if (st) st.remove(); return; }
+    if (!st) {
+      st = doc.createElement('style');
+      st.id = THEME_STYLE_ID;
+      head.appendChild(st);
+    }
+    if (st.textContent !== css) st.textContent = css;
+  }
+
+  function themeEditorIframes(name) {
+    const css = editorFrameCss(name);
+    deepQueryAll('iframe').forEach((f) => styleEditorFrame(f, css));
+  }
+
+  // Style an editor's iframe as soon as its document exists – otherwise it shows white until the
+  // next tick. Editors create their iframes with document.createElement: those get the theme right
+  // away, on every load, and after the editor writes its document (document.write … close(), which
+  // replaces our style element; the iframe's window – and so the patched close() – stays).
+  const restyle = (f) => styleEditorFrame(f, editorFrameCss(currentTheme()));
+  function watchEditorFrame(f) {
+    restyle(f);
+    let win;
+    try { win = f.contentWindow; } catch (e) { return; }
+    if (!win || win.__sowclPatched) return;
+    try {
+      win.__sowclPatched = true;
+      const close = win.Document.prototype.close;
+      win.Document.prototype.close = function (...args) {
+        const r = close.apply(this, args);
+        restyle(f);
+        return r;
+      };
+    } catch (e) { /* other origin */ }
+  }
+  const createElement = Document.prototype.createElement;
+  Document.prototype.createElement = function (tag, ...rest) {
+    const el = createElement.call(this, tag, ...rest);
+    if (typeof tag === 'string' && tag.toLowerCase() === 'iframe') {
+      restyle(el);
+      el.addEventListener('load', () => watchEditorFrame(el));
+    }
+    return el;
+  };
+
+  function applyTheme() {
+    const name = currentTheme();
+    if (name) buildTheme(name);
+    themeEditorIframes(name);
+  }
+
+  /* ---------- Make-over (modern layout) ----------
+   * With a Catppuccin theme and the "Modern layout" setting: rounder controls and cards (theme
+   * radius variables), form sections as cards, the compose area as a card with segmented tabs,
+   * activity entries as coloured cards (caller green, replies blue, work notes yellow), and chips /
+   * avatars in lists. Built on the workspace's real component structure (layout snapshots):
+   * now-record-form-section-column-layout (section.sn-section), now-activity-stream-compose-connected
+   * (section.input, now-tabs.input-switch), now-activity-stream-connected (journal-tile >
+   * article.sn-as-card), now-list (td.row-cell.<field>), now-content-tree (My lists).
+   */
+  const MAKEOVER_ID = 'ext-sowcl-makeover';
+  const makeoverPalette = () => (userConfig().makeover && currentTheme() ? PALETTES[currentTheme()] : null);
+  const rgba = (hex, a) => `rgba(${hex2rgb(hex).join(',')},${a})`;
+
+  // Controls 6px → 8px, cards and containers → 12px; pills, circles and squares stay
+  function makeoverRadius(prop, value) {
+    const px = value.match(/^(\d+(?:\.\d+)?)px$/);
+    if (!px) return null;
+    const v = Number(px[1]);
+    if (/card|container-card|modeless|modal|window|popover|menu-picker/.test(prop) && v >= 2 && v < 12) return '12px';
+    if (v >= 4 && v <= 6) return '8px';
+    return null;
+  }
+
+  // left and right pane of a record page: mantle background, so the cards stand out
+  const PANES_CSS = (P) => P ? `
+    .left-pane, .right-pane { background: ${P.mantle} !important; }
+    .divider-bar { background: ${P.mantle} !important; }
+  ` : '';
+
+  const FORM_CSS = (P) => P ? `
+    .sn-form-column-layout-container, .sn-form-column-layout { background: transparent !important; }
+    .sn-form-column-layout-sections { padding: 12px 12px 4px; }
+    section.sn-section {
+      background: ${P.base}; border: 1px solid ${P.surface0}; border-radius: 12px;
+      padding: 2px 14px 8px; margin: 0 0 12px !important;
+    }
+    section.sn-section .sn-section-header { background: transparent !important; border: 0 !important; }
+    section.sn-section .accordion-title {
+      font-size: 12px !important; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: ${P.subtext1};
+    }
+  ` : '';
+
+  const COMPOSE_MAKEOVER_CSS = (P) => P ? `
+    .compose-container { background: transparent !important; padding: 12px 12px 0; }
+    .compose-container section.input {
+      background: ${P.base}; border: 1px solid ${P.surface0}; border-radius: 12px; padding: 10px 14px 12px;
+    }
+    .ext-sowcl-tabs { background: ${P.mantle}; padding: 3px; border-radius: 10px; gap: 4px !important; }
+    .ext-sowcl-tab { height: 30px !important; padding: 0 14px !important; border-radius: 8px; font-size: 14px !important; color: ${P.subtext1} !important; }
+    .ext-sowcl-tab:hover { color: ${P.text} !important; }
+    .ext-sowcl-tab.is-active { background: ${P.surface0}; color: ${P.text} !important; font-weight: 700; }
+    .ext-sowcl-tab.is-active::after { display: none; }
+  ` : '';
+
+  // native compose tabs (now-tabs.input-switch) as a segmented control
+  const TABS_MAKEOVER_CSS = (P) => P ? `
+    .now-tab-list { background: ${P.mantle}; padding: 3px; border-radius: 10px; column-gap: 4px !important; width: max-content; }
+    button.now-tab { height: 30px; padding: 0 14px !important; border-radius: 8px; color: ${P.subtext1}; }
+    button.now-tab.is-selected { background: ${P.surface0}; color: ${P.text} !important; font-weight: 700; }
+    button.now-tab::after, button.now-tab.is-selected::after { display: none !important; }
+    :host(.ext-sowcl-active) .now-tab.is-selected { background: transparent; font-weight: 400; }
+  ` : '';
+
+  const ACTIVITY_MAKEOVER_CSS = (P) => P ? `
+    .sn-as, .sn-as section.sticky, .sn-as .as-header { background: ${P.mantle} !important; }
+    .activities-container { padding: 0 12px; }
+    .ext-sowcl-desc { margin: 4px 12px 16px; border-radius: 12px; background: ${rgba(P.green, P.dark ? 0.12 : 0.1)}; border-color: ${rgba(P.green, 0.4)}; box-shadow: none; }
+    .ext-sowcl-desc > header { border-bottom-color: ${rgba(P.green, 0.3)}; }
+  ` : '';
+
+  // one activity entry (journal-tile shadow root); the kind is set on the host (data-sncl-kind)
+  const CARD_CSS = (P) => {
+    if (!P) return '';
+    const kind = (k, c, a) => `
+      :host([data-sncl-kind="${k}"]) article.sn-as-card { background: ${rgba(c, a)} !important; border-color: ${rgba(c, 0.45)} !important; }`;
+    return `
+      article.sn-as-card {
+        background: ${P.base} !important; border: 1px solid ${P.surface0} !important; border-radius: 12px !important;
+        overflow: hidden; box-shadow: none !important;
       }
-      if (st.textContent !== css) st.textContent = css;
+      header.sn-as-card-header { background: transparent !important; border: 0 !important; }
+      /* profile circle with initials instead of the coloured square */
+      .icon-area .icon[data-sncl-initials] {
+        width: 34px !important; height: 34px !important; border-radius: 50% !important; display: flex !important;
+        align-items: center; justify-content: center; background: ${P.surface0} !important;
+      }
+      .icon-area .icon[data-sncl-initials] > * { display: none !important; }
+      .icon-area .icon[data-sncl-initials]::after {
+        content: attr(data-sncl-initials); font: 700 12px Lato, Arial, sans-serif; color: ${P.text};
+      }
+      :host([data-sncl-kind="caller"]) .icon-area .icon[data-sncl-initials] { background: ${rgba(P.green, 0.32)} !important; }
+      :host([data-sncl-kind="reply"]) .icon-area .icon[data-sncl-initials] { background: ${rgba(P.mauve, 0.3)} !important; }
+      :host([data-sncl-kind="note"]) .icon-area .icon[data-sncl-initials] { background: ${rgba(P.yellow, 0.35)} !important; }
+      ${kind('caller', P.green, P.dark ? 0.12 : 0.1)}
+      ${kind('reply', P.blue, P.dark ? 0.1 : 0.08)}
+      ${kind('note', P.yellow, P.dark ? 0.1 : 0.12)}
+    `;
+  };
+
+  // Kind of each activity entry: work note (yellow card) · caller (author = caller of the ticket) ·
+  // reply (other customer-visible comment); other entries (field changes, emails …) stay neutral
+  function markActivity(asr, callerName) {
+    asr.querySelectorAll('journal-tile').forEach((tile) => {
+      const sr = tile.shadowRoot;
+      if (!sr) return;
+      const P = makeoverPalette();
+      ensureStyle(sr, CARD_CSS(P), MAKEOVER_ID);
+      const card = sr.querySelector('article.sn-as-card');
+      if (!card) return;
+      let kind = '';
+      if (P) {
+        const title = ((sr.querySelector('.title-text') || {}).textContent || '').trim();
+        const meta = ((sr.querySelector('.sn-as-card-header-bottom .meta') || {}).textContent || '').trim();
+        if (card.classList.contains('color-variant-yellow') || /work notes/i.test(meta)) kind = 'note';
+        else if (callerName && title === callerName) kind = 'caller';
+        else if (/additional comments|reply/i.test(meta)) kind = 'reply';
+      }
+      if ((tile.getAttribute('data-sncl-kind') || '') !== kind) {
+        if (kind) tile.setAttribute('data-sncl-kind', kind); else tile.removeAttribute('data-sncl-kind');
+      }
+      const icon = sr.querySelector('.icon-area .icon');
+      if (icon) {
+        const v = P ? initials(((sr.querySelector('.title-text') || {}).textContent || '').trim()) : '';
+        if ((icon.getAttribute('data-sncl-initials') || '') !== v) {
+          if (v) icon.setAttribute('data-sncl-initials', v); else icon.removeAttribute('data-sncl-initials');
+        }
+      }
     });
   }
 
-  function applyDark() {
-    const dark = document.documentElement.hasAttribute('data-sowcl-dark');
-    if (dark) buildDarkTheme();
-    themeEditorIframes(dark);
+  // Form fields in thematic cards (in this order); fields of the form not listed stay in their
+  // sections. The fields are ServiceNow's own elements – they are only moved (as for the compose tabs).
+  const FIELD_CARDS = [
+    { id: 'caller', title: 'Caller', fields: ['caller_id', 'u_affected_user', 'contact'], person: true },
+    { id: 'request', title: 'Request', fields: ['short_description', 'number', 'contact_type', 'opened_by', 'opened_at'] },
+    { id: 'status', title: 'Status', fields: ['state', 'impact', 'urgency', 'priority'], grid: true },
+    { id: 'service', title: 'Service', fields: ['business_service', 'service_offering', 'cmdb_ci'] },
+    { id: 'assignment', title: 'Assignment', fields: ['assignment_group', 'assigned_to'] },
+    { id: 'watch', title: 'Watchers', fields: ['watch_list', 'work_notes_list'] },
+  ];
+
+  const CARDS_CSS = (P) => P ? `
+    .ext-sowcl-cards { display: flex; flex-direction: column; }
+    .ext-sowcl-card {
+      background: ${P.base}; border: 1px solid ${P.surface0}; border-radius: 12px; padding: 12px 14px 4px; margin: 0 0 12px;
+    }
+    .ext-sowcl-card[hidden] { display: none; }
+    .ext-sowcl-card > h2 {
+      margin: 2px 0 10px; font: 700 12px Lato, Arial, sans-serif; letter-spacing: .06em; text-transform: uppercase; color: ${P.subtext1};
+    }
+    .ext-sowcl-card > .body > [name] { display: block; margin-bottom: 12px; min-width: 0; }
+    .ext-sowcl-card.-grid > .body { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); column-gap: 12px; }
+    .ext-sowcl-person { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; min-width: 0; }
+    .ext-sowcl-person[hidden] { display: none; }
+    .ext-sowcl-person .av {
+      flex: none; width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+      background: ${rgba(P.green, 0.32)}; color: ${P.text}; font: 700 14px Lato, Arial, sans-serif;
+    }
+    .ext-sowcl-person .who { display: flex; flex-direction: column; min-width: 0; font-family: Lato, Arial, sans-serif; }
+    .ext-sowcl-person .name { font-weight: 700; color: ${P.text}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ext-sowcl-person a, .ext-sowcl-person .line { font-size: 13px; color: ${P.subtext1}; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ext-sowcl-person a { color: ${P.blue}; }
+  ` : '';
+
+  function groupFields(fsr) {
+    const parent = fsr.querySelector('.sn-form-column-layout-sections');
+    if (!parent) return;
+    let box = parent.querySelector(':scope > .ext-sowcl-cards');
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'ext-sowcl-cards';
+      makeParentTolerant(parent);
+      parent.prepend(box);
+    }
+    FIELD_CARDS.forEach((g) => {
+      let card = box.querySelector(`:scope > [data-group="${g.id}"]`);
+      if (!card) {
+        card = document.createElement('section');
+        card.className = `ext-sowcl-card${g.grid ? ' -grid' : ''}`;
+        card.dataset.group = g.id;
+        card.innerHTML = '<h2></h2><div class="body"></div>';
+        card.querySelector('h2').textContent = g.title;
+        box.appendChild(card);
+      }
+      const body = card.querySelector('.body');
+      g.fields.forEach((name) => {
+        const el = parent.querySelector(FIELD_SEL.replace('[name]', `[name="${name}"]`));
+        if (!el || el.closest('.ext-sowcl-card')) return;
+        const row = el.closest('.sn-section-form-row');
+        if (row) row.__sowclTouched = true;
+        makeParentTolerant(el.parentElement);
+        // keep the configured order also for fields that appear later
+        const next = g.fields.slice(g.fields.indexOf(name) + 1).map((n) => body.querySelector(`:scope > [name="${n}"]`)).find(Boolean);
+        body.insertBefore(el, next || null);
+      });
+      if (g.person) renderPerson(card, body);
+      const has = !!body.querySelector(':scope > [name]');
+      if (card.hidden === has) card.hidden = !has;
+    });
   }
+
+  // Caller summary: initials, name, email and phone of the first filled person field
+  const people = new Map(); // sys_id → { at, user }
+  function renderPerson(card, body) {
+    const field = [...body.querySelectorAll(':scope > [name]')].find((f) => f.value && f.displayValue);
+    let box = card.querySelector(':scope > .ext-sowcl-person');
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'ext-sowcl-person';
+      box.innerHTML = '<span class="av"></span><span class="who"><span class="name"></span><a class="mail"></a><span class="line"></span></span>';
+      card.insertBefore(box, body);
+    }
+    box.hidden = !field;
+    if (!field) return;
+    const id = String(field.value);
+    let c = people.get(id);
+    if (!c && window.g_ck) {
+      c = { at: Date.now(), user: null };
+      people.set(id, c);
+      fetch(`/api/now/table/sys_user/${encodeURIComponent(id)}?sysparm_fields=email,phone,mobile_phone,title&sysparm_display_value=true`,
+        { headers: { Accept: 'application/json', 'X-UserToken': window.g_ck } })
+        .then((r) => (r.ok ? r.json() : null)).then((j) => { c.user = (j && j.result) || {}; }).catch(() => { c.user = {}; });
+    }
+    const u = (c && c.user) || {};
+    const name = String(field.displayValue).trim();
+    const set = (sel, text) => { const el = box.querySelector(sel); if (el.textContent !== text) el.textContent = text; el.hidden = !text; };
+    set('.av', initials(name));
+    set('.name', name);
+    set('.mail', u.email || '');
+    const mail = box.querySelector('.mail');
+    if (u.email && mail.getAttribute('href') !== `mailto:${u.email}`) mail.setAttribute('href', `mailto:${u.email}`);
+    set('.line', [u.phone || u.mobile_phone, u.title].filter(Boolean).join(' · '));
+  }
+
+  // Header: chips for type (Demand = UniBe Case with category "Idea / Demand"), state and priority
+  // next to the number; a new Demand's workspace tab is called "New Demand"
+  const TYPE_CHIPS = {
+    incident: ['Incident', 'red'], sn_customerservice_unibe_case: ['UniBe Case', 'blue'], u_id_task: ['ID Task', 'teal'],
+    problem: ['Problem', 'peach'], change_request: ['Change', 'lavender'],
+  };
+  const demandValue = () => { try { return JSON.parse(localStorage.getItem('sncl.board.demandValue')) || ''; } catch (e) { return ''; } };
+  function isDemand(form, isNew) {
+    if (form.table !== 'sn_customerservice_unibe_case') return false;
+    const dv = demandValue();
+    if (isNew) {
+      const q = decodeURIComponent(location.pathname);
+      return dv ? q.includes(`category=${dv}`) : /category=[^/^]*demand/i.test(q);
+    }
+    const info = reminders.get(form.sysId);
+    const cat = info && info.category;
+    return !!cat && (dv ? cat === dv : /demand/i.test(cat));
+  }
+
+  const HEAD_CSS = (P) => P ? `
+    .ext-sowcl-headchips { display: inline-flex; align-items: center; gap: 8px; margin-left: 12px; vertical-align: middle; font-family: Lato, Arial, sans-serif; }
+    .ext-sowcl-headchips > span { font-size: 12px; font-weight: 700; padding: 2px 10px; border-radius: 999px; white-space: nowrap; color: ${P.text}; }
+    .ext-sowcl-headchips .type { display: inline-flex; align-items: center; gap: 6px; padding-left: 8px; }
+    .ext-sowcl-headchips .type::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+    .ext-sowcl-headchips .state { background: ${rgba(P.blue, 0.22)}; }
+    .ext-sowcl-headchips .prio { border-radius: 6px; padding: 1px 8px; background: ${P.surface0}; color: ${P.subtext1}; }
+    .ext-sowcl-headchips .prio.p1 { background: ${P.red}; color: ${P.onAccent}; }
+    .ext-sowcl-headchips .prio.p2 { background: ${rgba(P.peach, 0.3)}; color: ${P.text}; }
+    .ext-sowcl-headchips .prio.p3 { background: ${rgba(P.yellow, 0.3)}; color: ${P.text}; }
+  ` : '';
+
+  function headerChips(form, fsr, isNew) {
+    const P = makeoverPalette();
+    const tabset = form.closest('now-uxf-tab-set');
+    const root = tabset && tabset.getRootNode();
+    const heading = root && root.querySelector && root.querySelector('now-heading#item-primary_field');
+    if (!heading || !heading.parentElement) return;
+    ensureStyle(root, HEAD_CSS(P), MAKEOVER_ID);
+    let chips = heading.parentElement.querySelector(':scope > .ext-sowcl-headchips');
+    if (!P) { if (chips) chips.remove(); return; }
+    if (!chips) {
+      chips = document.createElement('span');
+      chips.className = 'ext-sowcl-headchips';
+      makeParentTolerant(heading.parentElement);
+      heading.insertAdjacentElement('afterend', chips);
+    }
+    const demand = isDemand(form, isNew);
+    const [label, color] = demand ? ['Demand', 'pink'] : TYPE_CHIPS[form.table] || [];
+    const state = !isNew && fsr.querySelector('[name="state"]');
+    const prio = !isNew && fsr.querySelector('[name="priority"]');
+    const pv = prio && String(prio.value || '').match(/^\d/);
+    const items = [
+      label && { cls: 'type', text: label, bg: rgba(P[color], 0.16), c: P[color] },
+      state && state.displayValue && { cls: 'state', text: String(state.displayValue) },
+      pv && { cls: `prio p${pv[0]}`, text: `P${pv[0]}` },
+    ].filter(Boolean);
+    const sig = items.map((i) => `${i.cls}:${i.text}`).join('|');
+    if (chips.__sig !== sig) {
+      chips.__sig = sig;
+      chips.textContent = '';
+      items.forEach((i) => {
+        const span = document.createElement('span');
+        span.className = i.cls;
+        span.textContent = i.text;
+        if (i.c) { span.style.setProperty('--c', i.c); span.style.background = i.bg; span.style.border = `1px solid ${rgba(i.c, 0.45)}`; }
+        chips.appendChild(span);
+      });
+    }
+    // a new Demand: rename its workspace tab ("Create New UniBe Case" → "New Demand")
+    if (isNew && demand && form.offsetParent) {
+      deepQueryAll('a.sn-chrome-one-tab.is-selected .sn-chrome-one-tab-label').forEach((l) => {
+        if (l.textContent !== 'New Demand') l.textContent = 'New Demand';
+      });
+    }
+  }
+
+  function makeoverRecord(form, fsr, container, compose, activity) {
+    const P = makeoverPalette();
+    ensureStyle(fsr, FORM_CSS(P) + CARDS_CSS(P), MAKEOVER_ID);
+    if (P) groupFields(fsr);
+    headerChips(form, fsr, false);
+    if (container.shadowRoot) ensureStyle(container.shadowRoot, PANES_CSS(P), MAKEOVER_ID);
+    if (compose && compose.shadowRoot) {
+      ensureStyle(compose.shadowRoot, COMPOSE_MAKEOVER_CSS(P), MAKEOVER_ID);
+      const tabs = compose.shadowRoot.querySelector('.input-options now-tabs');
+      if (tabs && tabs.shadowRoot) ensureStyle(tabs.shadowRoot, TABS_MAKEOVER_CSS(P), MAKEOVER_ID);
+    }
+    if (activity && activity.shadowRoot) {
+      ensureStyle(activity.shadowRoot, ACTIVITY_MAKEOVER_CSS(P), MAKEOVER_ID);
+      const caller = ['caller_id', 'u_affected_user', 'contact']
+        .map((n) => fsr.querySelector(`[name="${n}"]`)).find((f) => f && f.displayValue);
+      markActivity(activity.shadowRoot, caller ? String(caller.displayValue).trim() : '');
+    }
+  }
+
+  // Lists: chips for priority and state, initials before people, group rows and hover
+  const LIST_MAKEOVER_CSS = (P) => {
+    if (!P) return '';
+    const prio = (n, bg, fg) => `.now-list-table td.row-cell.priority[data-sncl-prio="${n}"] .cell-content.choice-cell-content { background: ${bg}; color: ${fg}; }`;
+    return `
+      th.header-cell { background: ${P.mantle} !important; }
+      tr.grouped-row > td { background: ${rgba(P.surface0, 0.45)} !important; font-weight: 700; }
+      tr.now-list-table-row:hover > td { background-color: ${rgba(P.surface0, 0.35)}; }
+      .now-list-table td.row-cell.priority .cell-content.choice-cell-content,
+      .now-list-table td.row-cell.state .cell-content.choice-cell-content {
+        display: inline-block !important; width: auto !important; padding: 1px 8px !important; border-radius: 6px;
+        font-size: 12px; font-weight: 700; line-height: 1.5; background: ${P.surface0}; color: ${P.subtext1};
+      }
+      .now-list-table td.row-cell.state .cell-content.choice-cell-content { border-radius: 999px; font-weight: 400; color: ${P.text}; }
+      ${prio(1, P.red, P.onAccent)}
+      ${prio(2, rgba(P.peach, 0.3), P.text)}
+      ${prio(3, rgba(P.yellow, 0.3), P.text)}
+      /* initials and name side by side; only the name is limited to two lines */
+      .now-list-table td.row-cell .cell-content.person-cell-content[data-sncl-initials] {
+        display: flex !important; align-items: center; gap: 8px; -webkit-line-clamp: unset !important;
+      }
+      .now-list-table td.row-cell .cell-content.person-cell-content[data-sncl-initials]::before {
+        content: attr(data-sncl-initials); flex: none; display: inline-flex; align-items: center; justify-content: center;
+        width: 24px; height: 24px; border-radius: 50%; background: ${P.surface0}; color: ${P.text}; font-size: 10px; font-weight: 700;
+      }
+      .now-list-table td.row-cell .cell-content.person-cell-content[data-sncl-initials] > a.person-cell-link {
+        min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+      }
+    `;
+  };
+
+  // "Lastname, Firstname (Org)" → "FL"
+  function initials(name) {
+    const clean = String(name).replace(/\([^)]*\)/g, '').trim();
+    const parts = clean.includes(',') ? clean.split(',').map((x) => x.trim()).reverse() : clean.split(/\s+/);
+    return parts.filter(Boolean).slice(0, 2).map((x) => x[0]).join('').toUpperCase();
+  }
+
+  function makeoverList(list) {
+    const P = makeoverPalette();
+    if (!P) return;
+    list.shadowRoot.querySelectorAll('td.row-cell.priority').forEach((td) => {
+      const m = (td.textContent || '').trim().match(/^(\d)/);
+      const v = m ? m[1] : '';
+      if ((td.getAttribute('data-sncl-prio') || '') !== v) td.setAttribute('data-sncl-prio', v);
+    });
+    list.shadowRoot.querySelectorAll('a.person-cell-link').forEach((a) => {
+      const box = a.closest('.person-cell-content');
+      const v = initials(a.textContent || '');
+      if (box && v && box.getAttribute('data-sncl-initials') !== v) box.setAttribute('data-sncl-initials', v);
+    });
+  }
+
+  const LIST_MENU_MAKEOVER_CSS = (P) => P ? `
+    .now-content-tree-node { border-radius: 8px; }
+    li[aria-selected="true"] > .now-content-tree-node { background: ${rgba(P.mauve, 0.18)} !important; font-weight: 700; }
+  ` : '';
 
   /* ---------- Lists ---------- */
 
@@ -989,12 +1483,54 @@
     });
   }
 
+  // ServiceNow's own value highlights in list cells (coloured boxes with a dot, e.g. the red ones in
+  // "Short description") are shown as plain text, so they don't clash with the theme or the caller
+  // highlighting. Their markup is not documented, so they are recognised by their look: an element
+  // with a background colour and rounded corners. Small ones (the dot) are hidden.
+  // Each element is checked a few times (the component may style it after the first render).
+  const isTransparent = (c) => !c || c === 'transparent' || /^rgba\(.*,\s*0\)$/.test(c);
+  const SKIP_TAGS = /^(INPUT|BUTTON|IMG|SVG|CANVAS|NOW-AVATAR|NOW-CHECKBOX)$/;
+
+  function inSkipped(el, td) {
+    for (let n = el; n && n !== td; n = n.parentNode || n.host) {
+      if (n.nodeType === 1 && (SKIP_TAGS.test(n.tagName.toUpperCase()) || /avatar|checkbox/i.test(n.className || ''))) return true;
+    }
+    return false;
+  }
+
+  // our own chips (make-over: priority / state) are not ServiceNow highlights
+  const OWN_CHIPS = 'td.row-cell.priority > .row-cell-content > .choice-cell-content, td.row-cell.state > .row-cell-content > .choice-cell-content';
+
+  function plainHighlights(list) {
+    list.shadowRoot.querySelectorAll('td.row-cell').forEach((td) => {
+      deepQueryAll('*', td).forEach((el) => {
+        if ((el.__sowclPlain || 0) >= 3) return;
+        if (el.matches && el.matches(OWN_CHIPS)) { el.__sowclPlain = 3; return; }
+        el.__sowclPlain = (el.__sowclPlain || 0) + 1;
+        const cs = getComputedStyle(el);
+        if (isTransparent(cs.backgroundColor) || !(parseFloat(cs.borderTopLeftRadius) > 0) || inSkipped(el, td)) return;
+        el.__sowclPlain = 3; // done
+        const r = el.getBoundingClientRect();
+        if (r.width && r.width <= 12 && r.height <= 12) {
+          el.style.setProperty('display', 'none', 'important');
+          return;
+        }
+        [['background', 'none'], ['border-color', 'transparent'], ['box-shadow', 'none'], ['padding', '0'], ['color', 'inherit']]
+          .forEach(([k, v]) => el.style.setProperty(k, v, 'important'));
+        deepQueryAll('*', el).forEach((c) => c.style.setProperty('color', 'inherit', 'important'));
+      });
+    });
+  }
+
   function processLists() {
-    const mark = userConfig().markCallerReplies;
+    const cfg = userConfig();
     deepQueryAll('now-list').forEach((l) => {
       if (!l.shadowRoot) return;
       if (CFG.expandGroups) expandGroups(l);
-      ensureStyle(l.shadowRoot, LIST_CSS + CALLER_REPLY_CSS(mark ? markCallerReplies(l) : []));
+      ensureStyle(l.shadowRoot, LIST_CSS + CALLER_REPLY_CSS(cfg.markCallerReplies ? markCallerReplies(l) : []));
+      ensureStyle(l.shadowRoot, LIST_MAKEOVER_CSS(makeoverPalette()), MAKEOVER_ID);
+      makeoverList(l);
+      if (cfg.plainHighlights) plainHighlights(l);
     });
   }
 
@@ -1027,6 +1563,7 @@
       const mine = sr && sr.getElementById('my_lists'); // "Created by me"
       if (!mine) return;
       ensureStyle(sr, LIST_MENU_CSS, LIST_MENU_STYLE_ID);
+      ensureStyle(sr, LIST_MENU_MAKEOVER_CSS(makeoverPalette()), MAKEOVER_ID);
       let prev = null;
       mine.querySelectorAll('li[role="treeitem"]').forEach((li) => {
         // only "SN: " lists get a category; other lists are skipped and don't break a category
@@ -1064,6 +1601,15 @@
       background: rgb(var(--now-color_selection--primary-2, 45, 117, 36)); color: #fff;
     }
     .ext-sowcl-assignee button[disabled] { opacity: .6; cursor: default; }
+    /* reminder (ticket board, board.js): clock button at the start of the badge */
+    .ext-sowcl-assignee button.rem {
+      display: inline-flex; align-items: center; gap: 5px; margin-left: -8px; font-weight: 400;
+      border-color: rgb(var(--now-color_border--secondary, 205, 211, 214)); background: transparent;
+      color: rgb(var(--now-color_text--primary, 16, 23, 26));
+    }
+    .ext-sowcl-assignee button.rem.-set { font-weight: 700; }
+    .ext-sowcl-assignee button.rem.-due { font-weight: 700; border-color: rgb(var(--now-color_alert--warning-3, 184, 107, 0));
+      background: rgba(var(--now-color_alert--warning-3, 184, 107, 0), .18); }
     .ext-sowcl-assignee button[hidden] { display: none; }
     /* group picker opened by "Assign to me" */
     .ext-sowcl-groups {
@@ -1088,8 +1634,12 @@
     .ext-sowcl-groups .tag.-warn { color: rgb(var(--now-color_alert--warning-3, 184, 107, 0)); }
   `;
 
+  // A form field in its section or in one of the make-over cards
+  const formField = (fsr, name) =>
+    fsr.querySelector(`.sn-section-form-column > [name="${name}"], .ext-sowcl-card > .body > [name="${name}"]`);
+
   function renderAssignee(form, fsr) {
-    const assigned = fsr.querySelector('.sn-section-form-column > [name="assigned_to"]');
+    const assigned = formField(fsr, 'assigned_to');
     const tabset = form.closest('now-uxf-tab-set');
     const bar = tabset && tabset.shadowRoot && tabset.shadowRoot.querySelector('.tabset-tabs');
     if (!assigned || !bar) return;
@@ -1098,11 +1648,16 @@
     if (!badge) {
       badge = document.createElement('div');
       badge.className = 'ext-sowcl-assignee';
-      badge.innerHTML = '<span class="lbl">Assigned to</span><span class="who"></span><span class="grp"></span><button type="button">Assign to me</button>';
-      badge.querySelector('button').addEventListener('click', () => toggleGroupPicker(form, fsr, badge));
+      badge.innerHTML = '<button type="button" class="rem" hidden></button><span class="lbl">Assigned to</span><span class="who"></span><span class="grp"></span><button type="button" class="take">Assign to me</button>';
+      badge.querySelector('button.take').addEventListener('click', () => toggleGroupPicker(form, fsr, badge));
+      badge.querySelector('button.rem').addEventListener('click', async () => {
+        if (!window.__snclRemind) return;
+        const saved = await window.__snclRemind(form.table, form.sysId);
+        if (saved) reminders.delete(form.sysId);
+      });
       bar.appendChild(badge);
     }
-    const group = fsr.querySelector('.sn-section-form-column > [name="assignment_group"]');
+    const group = formField(fsr, 'assignment_group');
     const me = window.NOW && window.NOW.user && window.NOW.user.userID;
     const value = assigned.value || '';
     const name = assigned.displayValue || '';
@@ -1110,7 +1665,8 @@
     const isMe = !!value && value === me;
     const who = badge.querySelector('.who');
     const grp = badge.querySelector('.grp');
-    const btn = badge.querySelector('button');
+    const btn = badge.querySelector('button.take');
+    renderReminder(form, badge.querySelector('button.rem'));
     if (who.textContent !== (name || 'Unassigned')) who.textContent = name || 'Unassigned';
     const g = groupName ? `· ${groupName}` : '';
     if (grp.textContent !== g) grp.textContent = g;
@@ -1118,6 +1674,50 @@
     badge.classList.toggle('-me', isMe);
     btn.hidden = isMe || !me;
     if (!badge.__busy) btn.disabled = false;
+  }
+
+  // Reminder button (Incident, UniBe Case, ID Task; active tickets): the reminder is the ticket's
+  // "Follow up" field, which the form doesn't show – read via the Table API (cached for a minute).
+  // The click opens the reminder dialog of the ticket board (board.js, window.__snclRemind).
+  const REMINDER_TABLES = ['incident', 'sn_customerservice_unibe_case', 'u_id_task'];
+  const CLOCK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>';
+  const reminders = new Map(); // sys_id → { at, loaded, active, followUp, pending }
+
+  function reminderInfo(table, sysId) {
+    const c = reminders.get(sysId);
+    if (c && (c.pending || Date.now() - c.at < 60000)) return c;
+    reminders.set(sysId, { ...(c || {}), at: Date.now(), pending: true });
+    fetch(`/api/now/table/${encodeURIComponent(table)}/${encodeURIComponent(sysId)}?sysparm_fields=follow_up,active,category`,
+      { headers: { Accept: 'application/json', 'X-UserToken': window.g_ck } })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`read ${r.status}`))))
+      .then(({ result }) => reminders.set(sysId, {
+        at: Date.now(), loaded: true, active: result.active === 'true',
+        followUp: Date.parse(String(result.follow_up || '').replace(' ', 'T') + 'Z') || 0, // UTC
+        category: result.category || '',
+      }))
+      .catch(() => reminders.set(sysId, { at: Date.now(), loaded: false }));
+    return c || null;
+  }
+
+  function renderReminder(form, btn) {
+    const ok = btn && window.__snclRemind && window.g_ck && REMINDER_TABLES.includes(form.table) && form.sysId;
+    const info = ok ? reminderInfo(form.table, form.sysId) : null;
+    const show = !!(info && info.loaded && info.active);
+    btn.hidden = !show;
+    if (!show) return;
+    const due = info.followUp && info.followUp <= Date.now();
+    const when = info.followUp ? new Date(info.followUp).toLocaleString('de-CH', {
+      day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }) : '';
+    const text = !info.followUp ? 'Reminder' : due ? 'Reminder due' : when;
+    const key = `${text}|${due}`;
+    if (btn.__key === key) return;
+    btn.__key = key;
+    btn.innerHTML = CLOCK_SVG;
+    btn.appendChild(document.createTextNode(text));
+    btn.classList.toggle('-set', !!info.followUp && !due);
+    btn.classList.toggle('-due', !!due);
+    btn.title = info.followUp ? `Reminder ${due ? 'due since' : 'on'} ${when} – click to change or clear` : 'Put the ticket on hold until a date (reminder)';
   }
 
   // "Assign to me" opens a picker with the user's groups (current assignment group first), so the
@@ -1160,7 +1760,7 @@
     const token = window.g_ck;
     if (!me || !token) return;
     const headers = { Accept: 'application/json', 'X-UserToken': token };
-    const current = fsr.querySelector('.sn-section-form-column > [name="assignment_group"]');
+    const current = formField(fsr, 'assignment_group');
     const currentId = (current && current.value) || '';
     let groups;
     try {
@@ -1204,7 +1804,7 @@
   // Table API; the workspace picks up the change through its record watcher. A group change needs a
   // work note (mandatory in ServiceNow) – it is added automatically.
   async function assignToMe(form, badge, group) {
-    const btn = badge.querySelector('button');
+    const btn = badge.querySelector('button.take');
     const me = window.NOW && window.NOW.user && window.NOW.user.userID;
     const token = window.g_ck;
     const table = form.table;
@@ -1332,6 +1932,85 @@
     window.postMessage({ type: `${d.type}:result`, nonce: d.nonce, ...reply }, location.origin);
   });
 
+  /* ---------- Layout snapshot (development) ---------- */
+
+  // Outline of the page's structure for styling work: element names, CSS classes and a few
+  // structural attributes, through all shadow roots – no texts, field values or other content.
+  // Repeated siblings with the same signature are collapsed. Saved as a text file from the popup.
+  const SNAP_ATTRS = ['name', 'role', 'slot', 'type', 'data-itemid', 'aria-selected', 'aria-expanded', 'component-id', 'data-sncl-cat'];
+  const SNAP_SKIP = /^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/;
+
+  // Child elements via the DOM's own getter – ServiceNow components may define a "children"
+  // property of their own (component props), which hides Element.children
+  const CHILD_NODES = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes').get;
+  const kids = (node) => Array.prototype.filter.call(CHILD_NODES.call(node), (n) => n.nodeType === 1);
+
+  function layoutSnapshot() {
+    const lines = [];
+    const MAX = 25000;
+    const anonymize = (v) => String(v).replace(/[0-9a-f]{32}/gi, '<id>').slice(0, 60);
+    const sig = (el) => {
+      const cls = String(el.getAttribute('class') || '').trim().split(/\s+/).filter(Boolean).slice(0, 8).join('.');
+      const attrs = SNAP_ATTRS.filter((a) => el.hasAttribute(a)).map((a) => `[${a}=${anonymize(el.getAttribute(a))}]`).join('');
+      const id = el.getAttribute('id');
+      return `${el.tagName.toLowerCase()}${id ? `#${anonymize(id)}` : ''}${cls ? `.${cls}` : ''}${attrs}`;
+    };
+    const walkChildren = (children, depth) => {
+      let prev = null;
+      let run = 0;
+      const flush = (indent) => { if (run > 2) lines.push(`${indent}… ×${run - 2} more ${prev}`); };
+      for (const el of children) {
+        if (lines.length > MAX) return;
+        if (SNAP_SKIP.test(el.tagName) || /^ext-/.test(String(el.getAttribute('id') || ''))) continue;
+        const s = sig(el);
+        if (s === prev) {
+          run++;
+          if (run > 2) continue;
+        } else {
+          flush(' '.repeat(depth));
+          prev = s;
+          run = 1;
+        }
+        walk(el, depth, s);
+      }
+      flush(' '.repeat(depth));
+    };
+    const walk = (el, depth, s) => {
+      const styles = el.shadowRoot ? el.shadowRoot.querySelectorAll('style').length : 0;
+      lines.push(`${' '.repeat(depth)}${s}${el.shadowRoot ? ` {shadow${styles ? `, ${styles} style` : ''}}` : ''}`);
+      if (/^(svg|iframe)$/i.test(el.tagName)) return;
+      if (el.shadowRoot) walkChildren(kids(el.shadowRoot), depth + 2);
+      walkChildren(kids(el), depth + 1);
+    };
+    const vars = [];
+    try {
+      const sheet = document.getElementById('global-theme').sheet;
+      const rule = [...sheet.cssRules].find((r) => r.selectorText === ':root');
+      for (const name of rule.style) vars.push(`${name}: ${rule.style.getPropertyValue(name).trim()}`);
+    } catch (e) { vars.push('(theme variables not readable)'); }
+    walkChildren(kids(document.body), 0);
+    return [
+      '# SN Case Layout – layout snapshot (structure only, no content)',
+      `path: ${anonymize(location.pathname).replace(/\/params\/.*$/, '/params/…')}`,
+      `viewport: ${window.innerWidth}x${window.innerHeight}`,
+      `theme: ${document.documentElement.getAttribute('data-sowcl-theme') || 'servicenow'}`,
+      '', '## :root variables (global-theme)', ...vars,
+      '', `## DOM${lines.length > MAX ? ' (cut off)' : ''}`, ...lines,
+    ].join('\n');
+  }
+
+  window.addEventListener('message', (ev) => {
+    const d = ev.data;
+    if (ev.source !== window || !d || d.type !== 'sncl:snapshot') return;
+    let reply;
+    try {
+      reply = { ok: true, text: layoutSnapshot() };
+    } catch (e) {
+      reply = { ok: false, error: e.message };
+    }
+    window.postMessage({ type: 'sncl:snapshot:result', nonce: d.nonce, ...reply }, location.origin);
+  });
+
   /* ---------- Workspace preferences ---------- */
 
   let prefsState = 'idle'; // idle → running → done
@@ -1390,14 +2069,15 @@
     const n = document.createElement('div');
     n.id = 'ext-sowcl-notice';
     n.setAttribute('role', 'status');
+    const P = PALETTES[currentTheme() || 'macchiato'] || PALETTES.macchiato;
     n.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483647;max-width:340px;padding:12px 14px;' +
-      'border-radius:8px;background:#083344;color:#ecfeff;border:1px solid #155e75;box-shadow:0 6px 24px rgba(0,0,0,.35);' +
+      `border-radius:10px;background:${P.mantle};color:${P.text};border:1px solid ${P.surface1};box-shadow:0 6px 24px rgba(0,0,0,.35);` +
       'font:13px/1.4 Lato,Arial,sans-serif;display:flex;gap:12px;align-items:center;';
     n.innerHTML = '<span>SN Case Layout adjusted your ServiceNow preferences (workspace settings / language). Reload the page to apply them.</span>';
     const btn = (label, primary, fn) => {
       const b = document.createElement('button');
       b.textContent = label;
-      b.style.cssText = `font:inherit;cursor:pointer;border-radius:6px;padding:4px 10px;white-space:nowrap;border:1px solid ${primary ? '#0891b2' : '#155e75'};background:${primary ? '#0891b2' : 'transparent'};color:#ecfeff;`;
+      b.style.cssText = `font:inherit;cursor:pointer;border-radius:6px;padding:4px 10px;white-space:nowrap;border:1px solid ${primary ? P.mauve : P.surface1};background:${primary ? P.mauve : 'transparent'};color:${primary ? P.onAccent : P.text};`;
       b.addEventListener('click', fn);
       n.appendChild(b);
     };
@@ -1414,7 +2094,7 @@
       processLists();
       processListMenu();
       syncWorkspacePrefs();
-      applyDark();
+      applyTheme();
     } catch (e) {
       console.warn('[SN Case Layout]', e);
     }
@@ -1422,6 +2102,6 @@
 
   setInterval(tick, CFG.interval);
   tick();
-  // React immediately when the dark theme is toggled
-  new MutationObserver(applyDark).observe(document.documentElement, { attributes: true, attributeFilter: ['data-sowcl-dark'] });
+  // React immediately when the theme changes
+  new MutationObserver(applyTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-sowcl-theme'] });
 })();

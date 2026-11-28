@@ -1,10 +1,13 @@
 // Shared defaults for popup.js, bridge.js and background.js
 const SNCL_DEFAULTS = {
-  dark: true,
+  theme: 'macchiato', // 'macchiato' (dark) | 'latte' (light) | 'system' (follows the OS) | 'servicenow' (no own theme)
+  boardButton: true,
+  makeover: true,
   descriptionAtBottom: true,
   showEmailTab: false,
   startTab: 'work_notes',
   markCallerReplies: true,
+  plainHighlights: true,
   groupLists: true,
   enforcePrefs: true,
   enforceEnglish: true,
@@ -21,3 +24,14 @@ const SNCL_POST_TYPES = [
   'Relationship changes',
   'Work notes',
 ];
+const SNCL_THEMES = ['macchiato', 'latte', 'system', 'servicenow'];
+// Keys to read from chrome.storage.sync: the defaults, but "theme" without a default so settings
+// saved before 1.12 (only "dark": true/false) can be recognised
+const SNCL_STORAGE_QUERY = { ...SNCL_DEFAULTS, theme: null, dark: null };
+// Stored settings → settings with a valid theme
+function snclSettings(s) {
+  const theme = SNCL_THEMES.includes(s.theme) ? s.theme : s.dark === false ? 'servicenow' : SNCL_DEFAULTS.theme;
+  const out = { ...s, theme };
+  delete out.dark;
+  return out;
+}

@@ -12,11 +12,33 @@
   </header>
 
   <section>
-    <label class="row switch">
-      <span>Dark theme</span>
-      <input type="checkbox" id="dark">
+    <label class="row">
+      <span>Theme</span>
+      <select id="theme">
+        <option value="macchiato">Macchiato (dark)</option>
+        <option value="latte">Latte (light)</option>
+        <option value="system">Follow system</option>
+        <option value="servicenow">ServiceNow default</option>
+      </select>
     </label>
-    <p class="hint">Classic UI pages always use the light theme.</p>
+    <p class="hint">Catppuccin colours for the whole workspace. “Follow system” uses Macchiato when your operating system is set to dark mode, Latte otherwise. Classic UI pages always use ServiceNow's own theme.</p>
+    <label class="row switch" style="margin-top:8px">
+      <span>Modern layout</span>
+      <input type="checkbox" id="makeover">
+    </label>
+    <p class="hint">Rounded cards for form sections and activity (caller green, replies blue, work notes yellow), segmented compose tabs, chips and initials in lists. Only with a Catppuccin theme.</p>
+  </section>
+
+  <section>
+    <h2>Ticket board</h2>
+    <label class="row switch">
+      <span>Board button in the navigation bar</span>
+      <input type="checkbox" id="boardButton">
+    </label>
+    <div class="row" style="margin-top:8px;cursor:default">
+      <button type="button" id="openBoard">Open board</button>
+    </div>
+    <p class="hint" id="boardHint">Your tickets as a Kanban board: Backlog, To-Do, In Progress, Waiting, Done. Drag a card to change the ticket. Also with Alt+Shift+K or the board icon in the navigation bar on the left.</p>
   </section>
 
   <section>
@@ -48,6 +70,11 @@
       <input type="checkbox" id="markCallerReplies">
     </label>
     <p class="hint">Green rows: the caller acted last (Incident, UniBe Case, ID Task). Bar = days since “Updated”: green ≤ 2 · yellow 3–10 · red &gt; 10.</p>
+    <label class="row switch" style="margin-top:8px">
+      <span>Plain text instead of ServiceNow highlights</span>
+      <input type="checkbox" id="plainHighlights">
+    </label>
+    <p class="hint">Shows ServiceNow's coloured boxes in list cells (e.g. red short descriptions) as normal text. Reload the page after turning it off.</p>
   </section>
 
   <section>
@@ -95,6 +122,14 @@
       <button type="button" id="removeLists">Remove SN: lists</button>
     </div>
     <p class="hint" id="listsHint">Adds the lists (prefixed “SN: ”) under Lists → My lists → Created by me. Open a ServiceNow tab first. Grouping: by assignment group (combined list: by type). Existing lists are skipped; only their grouping and position are updated. “Remove SN: lists” deletes all your lists starting with “SN: ”.</p>
+  </section>
+
+  <section>
+    <h2>Development</h2>
+    <div class="row" style="cursor:default">
+      <button type="button" id="snapshot">Save layout snapshot</button>
+    </div>
+    <p class="hint" id="snapshotHint">Saves the structure of the open ServiceNow page (element names and CSS classes, no texts or field values) as a text file – for styling work on the extension.</p>
   </section>
 
   <footer>

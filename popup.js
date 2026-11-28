@@ -13,11 +13,14 @@ SNCL_POST_TYPES.forEach((t) => {
 const typeInputs = () => [...typesBox.querySelectorAll('input')];
 
 function render(s) {
-  $('dark').checked = !!s.dark;
+  $('theme').value = s.theme;
+  $('boardButton').checked = !!s.boardButton;
+  $('makeover').checked = !!s.makeover;
   $('descriptionAtBottom').checked = !!s.descriptionAtBottom;
   $('showEmailTab').checked = !!s.showEmailTab;
   $('startTab').value = s.startTab === 'comments' ? 'comments' : 'work_notes';
   $('markCallerReplies').checked = !!s.markCallerReplies;
+  $('plainHighlights').checked = !!s.plainHighlights;
   $('groupLists').checked = !!s.groupLists;
   $('paneWidth').value = s.paneWidth;
   $('filterEnabled').checked = !!s.filterEnabled;
@@ -44,7 +47,7 @@ function save() {
   if (filterEnabled && !postTypes.length) return; // don't save an empty filter
   let paneWidth = Math.round(Number($('paneWidth').value));
   if (!Number.isFinite(paneWidth) || paneWidth < 0) paneWidth = 0;
-  chrome.storage.sync.set({ dark: $('dark').checked, descriptionAtBottom: $('descriptionAtBottom').checked, showEmailTab: $('showEmailTab').checked, startTab: $('startTab').value, markCallerReplies: $('markCallerReplies').checked, groupLists: $('groupLists').checked, paneWidth, filterEnabled, postTypes, enforcePrefs: $('enforcePrefs').checked, enforceEnglish: $('enforceEnglish').checked }, () => {
+  chrome.storage.sync.set({ theme: $('theme').value, boardButton: $('boardButton').checked, makeover: $('makeover').checked, descriptionAtBottom: $('descriptionAtBottom').checked, showEmailTab: $('showEmailTab').checked, startTab: $('startTab').value, markCallerReplies: $('markCallerReplies').checked, plainHighlights: $('plainHighlights').checked, groupLists: $('groupLists').checked, paneWidth, filterEnabled, postTypes, enforcePrefs: $('enforcePrefs').checked, enforceEnglish: $('enforceEnglish').checked }, () => {
     $('status').textContent = 'Saved';
     clearTimeout(timer);
     timer = setTimeout(() => { $('status').textContent = ''; }, 1500);
@@ -55,7 +58,25 @@ document.addEventListener('change', save);
 $('paneWidth').addEventListener('input', () => { clearTimeout(save.t); save.t = setTimeout(save, 400); });
 $('reset').addEventListener('click', () => { render(SNCL_DEFAULTS); save(); });
 
-chrome.storage.sync.get(SNCL_DEFAULTS, render);
+chrome.storage.sync.get(SNCL_STORAGE_QUERY, (s) => {
+  const settings = snclSettings(s);
+  render(settings);
+  // settings from before 1.12: store the theme, drop the old "dark" flag
+  if (s.theme == null) chrome.storage.sync.set({ theme: settings.theme }, () => chrome.storage.sync.remove('dark'));
+});
+
+// ---- Ticket board ----
+$('openBoard').addEventListener('click', async () => {
+  const hint = $('boardHint');
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'sncl:open-board' });
+    if (!res || !res.ok) throw new Error((res && res.error) || 'No answer');
+    window.close();
+  } catch (e) {
+    hint.textContent = await connectionHint(e);
+  }
+});
 
 // ---- Predefined lists ----
 const listsBox = $('lists');
@@ -102,9 +123,7 @@ $('addLists').addEventListener('click', async () => {
       hint.textContent = 'Done. No lists added or changed.';
     }
   } catch (e) {
-    hint.textContent = /Receiving end does not exist|Could not establish/.test(e.message)
-      ? 'Please open a ServiceNow workspace tab (serviceportal.unibe.ch) and try again.'
-      : e.message;
+    hint.textContent = await connectionHint(e);
   } finally {
     btn.disabled = false;
   }
@@ -137,10 +156,39 @@ $('removeLists').addEventListener('click', async () => {
       hint.textContent = `No SN: lists found.${failed}`;
     }
   } catch (e) {
-    hint.textContent = /Receiving end does not exist|Could not establish/.test(e.message)
-      ? 'Please open a ServiceNow workspace tab (serviceportal.unibe.ch) and try again.'
-      : e.message;
+    hint.textContent = await connectionHint(e);
   } finally {
     btn.disabled = false;
   }
 });
+
+// ---- Layout snapshot (development) ----
+$('snapshot').addEventListener('click', async () => {
+  const hint = $('snapshotHint');
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'sncl:snapshot' });
+    if (!res || !res.ok) throw new Error((res && res.error) || 'No answer');
+    const kind = (res.text.match(/^path: \/now\/[^/]+\/([^/]+)/m) || [])[1] || 'page';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([res.text], { type: 'text/plain' }));
+    a.download = `sn-layout-${kind}-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')}.txt`;
+    a.click();
+    hint.textContent = `Saved ${a.download} (${Math.round(res.text.length / 1024)} KB).`;
+  } catch (e) {
+    hint.textContent = await connectionHint(e);
+  }
+});
+
+// "Receiving end does not exist": no content script in the tab – either it isn't a ServiceNow tab, or
+// the tab was opened before the extension was (re)loaded and needs a reload
+async function connectionHint(e) {
+  if (!/Receiving end does not exist|Could not establish/.test(e.message)) return e.message;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab && /^https:\/\/serviceportal\.unibe\.ch\/now\//.test(tab.url || '')) {
+      return 'Please reload this ServiceNow tab (F5) – the extension was updated after the tab was opened.';
+    }
+  } catch (x) { /* no tab info */ }
+  return 'Please open a ServiceNow workspace tab (serviceportal.unibe.ch) and try again.';
+}
