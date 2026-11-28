@@ -491,10 +491,22 @@
     aside .reminder button { height: 30px; padding: 0 10px; }
     .modal .quick { display: flex; gap: 6px; flex-wrap: wrap; }
     .modal .quick button { height: 28px; padding: 0 10px; font-size: 12px; }
-    .modal input[type="datetime-local"] {
-      font: 400 14px Lato, Arial, sans-serif; color: var(--text); background: var(--mantle);
-      border: 1px solid var(--surface1); border-radius: 8px; height: 36px; padding: 0 8px;
-    }
+    .modal .field { display: flex; flex-direction: column; gap: 5px; font-size: 13px; font-weight: 700; }
+    .picker { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 8px; background: var(--mantle); border: 1px solid var(--surface1); font-weight: 400; }
+    .picker.-invalid { border-color: var(--red); }
+    .picker .calhead { display: flex; align-items: center; justify-content: space-between; font-weight: 700; }
+    .picker .calhead button { height: 28px; width: 32px; padding: 0; font-size: 16px; }
+    .picker .calgrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; text-align: center; }
+    .picker .dow { font-size: 11px; font-weight: 700; color: var(--subtext1); padding: 2px 0; }
+    .picker .day { height: 30px; padding: 0; border: 1px solid transparent; background: transparent; font-size: 13px; }
+    .picker .day.-weekend { color: var(--subtext0); }
+    .picker .day.-today { border-color: var(--surface2); font-weight: 700; }
+    .picker .day.-sel { background: var(--mauve); color: var(--on-accent); font-weight: 700; }
+    .picker .day[disabled] { opacity: .35; }
+    .picker .day:hover:not([disabled]):not(.-sel) { background: var(--surface0); border-color: transparent; }
+    .picker .time { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+    .picker .time select { height: 30px; padding: 0 4px; }
+    .picker .time .chosen { margin-left: auto; font-weight: 700; }
     aside {
       width: 360px; flex: none; display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; overflow-y: auto;
       background: var(--mantle); border-left: 1px solid var(--surface1);
@@ -622,9 +634,10 @@
     return `${d} ${d === 1 ? 'day' : 'days'} ago`;
   }
 
-  // Date and time in the browser's format, e.g. "12.12. 09:00" (with year: "12.12.2026, 09:00")
-  const fmtDate = (ms, year) => new Date(ms).toLocaleString([], {
-    day: '2-digit', month: '2-digit', ...(year ? { year: 'numeric' } : {}), hour: '2-digit', minute: '2-digit',
+  // Date and time, e.g. "12.12., 09:00" (with year: "12.12.2026, 09:00")
+  // Swiss format, 24 hours (independent of the browser's language)
+  const fmtDate = (ms, year) => new Date(ms).toLocaleString('de-CH', {
+    day: '2-digit', month: '2-digit', ...(year ? { year: 'numeric' } : {}), hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   });
   // Date/time fields are written in ServiceNow's internal format (UTC)
   const toUtcString = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
@@ -1042,7 +1055,7 @@
       && (colOf.get(id) || (failed.length && !colOf.has(id)))));
     if (Object.keys(movedKeep).length !== Object.keys(S.moved).length) { S.moved = movedKeep; store('moved', movedKeep); }
     S.loading = false;
-    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const time = new Date().toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     if (failed.length) status(`Could not load: ${failed.join(', ')} · ${time}`, true);
     else status(`Updated ${time}`);
     render();
@@ -1252,12 +1265,85 @@
     const at8 = (d) => { d.setHours(8, 0, 0, 0); return d; };
     const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d; };
     const monday = day(((8 - new Date().getDay()) % 7) || 7);
-    return [['Tomorrow 08:00', at8(day(1))], ['In 3 days', at8(day(3))], ['Next Monday', at8(monday)], ['In 1 week', day(7)]];
+    const week = day(7);
+    week.setMinutes(Math.ceil(week.getMinutes() / 15) * 15, 0, 0); // same time, next quarter hour
+    return [['Tomorrow 08:00', at8(day(1))], ['In 3 days', at8(day(3))], ['Next Monday', at8(monday)], ['In 1 week', week]];
   }
-  const toLocalInput = (d) => {
-    const p = (n) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-  };
+
+  // Date/time picker for reminders (the browser's own picker follows the browser language: Sunday
+  // first, AM/PM): month calendar starting on Monday, past days disabled, hours 00–23, minutes in
+  // 15-minute steps. Returns { el, get() → ms or NaN, set(Date), invalid(flag) }.
+  function reminderPicker(initial) {
+    const p2 = (n) => String(n).padStart(2, '0');
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    let day = null; // selected day (midnight)
+    let month = new Date(today.getFullYear(), today.getMonth(), 1);
+    const box = el('div', 'picker');
+    const head = el('div', 'calhead');
+    const prev = el('button', null, '‹');
+    const next = el('button', null, '›');
+    const title = el('span');
+    [prev, next].forEach((b) => { b.type = 'button'; });
+    prev.setAttribute('aria-label', 'Previous month');
+    next.setAttribute('aria-label', 'Next month');
+    head.append(prev, title, next);
+    const grid = el('div', 'calgrid');
+    const time = el('div', 'time');
+    const hour = el('select');
+    const minute = el('select');
+    hour.setAttribute('aria-label', 'Hour');
+    minute.setAttribute('aria-label', 'Minute');
+    for (let h = 0; h < 24; h++) hour.appendChild(new Option(p2(h), String(h)));
+    [0, 15, 30, 45].forEach((m) => minute.appendChild(new Option(p2(m), String(m))));
+    hour.value = '8';
+    const chosen = el('span', 'chosen');
+    time.append(el('span', null, 'Time'), hour, el('span', null, ':'), minute, chosen);
+    box.append(head, grid, time);
+
+    const value = () => (day ? new Date(day.getFullYear(), day.getMonth(), day.getDate(), Number(hour.value), Number(minute.value)).getTime() : NaN);
+    const update = () => {
+      const v = value();
+      chosen.textContent = Number.isFinite(v)
+        ? `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(v).getDay()]} ${fmtDate(v, true)}`
+        : 'Pick a day';
+    };
+    const draw = () => {
+      title.textContent = month.toLocaleString('en', { month: 'long', year: 'numeric' });
+      prev.disabled = month <= new Date(today.getFullYear(), today.getMonth(), 1);
+      grid.textContent = '';
+      ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].forEach((d) => grid.appendChild(el('span', 'dow', d)));
+      const offset = (month.getDay() + 6) % 7; // Monday = 0
+      for (let i = 0; i < offset; i++) grid.appendChild(el('span'));
+      const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+      for (let d = 1; d <= days; d++) {
+        const date = new Date(month.getFullYear(), month.getMonth(), d);
+        const b = el('button', 'day', String(d));
+        b.type = 'button';
+        b.disabled = date < today;
+        b.classList.toggle('-today', +date === +today);
+        b.classList.toggle('-sel', !!day && +date === +day);
+        b.classList.toggle('-weekend', date.getDay() === 0 || date.getDay() === 6);
+        b.addEventListener('click', () => { day = date; box.classList.remove('-invalid'); draw(); });
+        grid.appendChild(b);
+      }
+      update();
+    };
+    const set = (d) => {
+      day = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      month = new Date(d.getFullYear(), d.getMonth(), 1);
+      hour.value = String(d.getHours());
+      minute.value = String(Math.floor(d.getMinutes() / 15) * 15);
+      box.classList.remove('-invalid');
+      draw();
+    };
+    prev.addEventListener('click', () => { month = new Date(month.getFullYear(), month.getMonth() - 1, 1); draw(); });
+    next.addEventListener('click', () => { month = new Date(month.getFullYear(), month.getMonth() + 1, 1); draw(); });
+    hour.addEventListener('change', update);
+    minute.addEventListener('change', update);
+    if (initial) set(initial); else draw();
+    return { el: box, get: value, set, has: () => !!day, invalid: (f) => box.classList.toggle('-invalid', !!f), focus: () => (grid.querySelector('.day.-sel') || grid.querySelector('.day:not([disabled])')).focus() };
+  }
 
   function askDetails(t, col, meta, opts = {}) {
     const states = meta.states.filter((s) => s.cat === col);
@@ -1277,8 +1363,8 @@
         col === 'done' ? 'Resolve' : opts.reminder ? 'Set reminder' : 'Put on hold', resolve,
         col === 'done' ? 'Resolve ticket' : opts.reminder ? 'Put on hold until …' : 'Put ticket on hold');
       const inputs = {};
-      const addField = (key, label, control, required) => {
-        const l = el('label');
+      const addField = (key, label, control, required, tag = 'label') => {
+        const l = el(tag, 'field');
         const span = el('span', null, label);
         span.appendChild(required ? el('span', 'req', ' *') : el('span', 'opt', ' (optional)'));
         l.append(span, control);
@@ -1292,33 +1378,30 @@
         return s;
       };
       // reminder: date/time with quick picks; the ticket comes back to "In Progress" then
+      let picker = null;
       const addReminder = () => {
         const wrap = el('div');
-        const input = el('input');
-        input.type = 'datetime-local';
-        input.style.width = '100%';
-        if (t.followUp > Date.now()) input.value = toLocalInput(new Date(t.followUp));
+        picker = reminderPicker(t.followUp > Date.now() ? new Date(t.followUp) : null);
         const quick = el('div', 'quick');
         reminderPicks().forEach(([label, d]) => {
           const b = el('button', null, label);
           b.type = 'button';
-          b.addEventListener('click', () => { input.value = toLocalInput(d); input.classList.remove('-invalid'); });
+          b.addEventListener('click', () => picker.set(d));
           quick.appendChild(b);
         });
-        wrap.style.cssText = 'display:flex;flex-direction:column;gap:6px';
-        wrap.append(input, quick);
-        addField('reminder', 'Remind me on', wrap, !!opts.reminder);
-        inputs.reminder = input;
+        wrap.style.cssText = 'display:flex;flex-direction:column;gap:8px';
+        wrap.append(quick, picker.el);
+        addField('reminder', 'Remind me on', wrap, !!opts.reminder, 'div'); // div: clicks in a label would hit its first button
       };
       if (col === 'waiting' && opts.reminder) addReminder(); // first when setting a reminder
       addField('state', 'State', select(states, preferred && preferred.value), true);
       fields.forEach((f) => {
-        if (f.key === 'reply' && col === 'waiting' && !inputs.reminder) addReminder(); // else before the reply
+        if (f.key === 'reply' && col === 'waiting' && !picker) addReminder(); // else before the reply
         const text = f.key === 'notes' || f.key === 'reply';
         const control = text ? el('textarea') : select(f.choices, f.key === 'hold' ? t.holdReason : '', true);
         addField(f.key, f.key === 'reply' ? LABELS.reply : f.label || LABELS[f.key], control, f.key !== 'reply');
       });
-      if (col === 'waiting' && !inputs.reminder) addReminder();
+      if (col === 'waiting' && !picker) addReminder();
       // codes / notes are only needed when resolving or closing, not when cancelling
       const needed = () => col === 'waiting' ||
         !CANCEL_RE.test((states.find((s) => s.value === inputs.state.value) || {}).label || '');
@@ -1334,11 +1417,11 @@
           if (v) out[f.name] = v;
           else if (required) missing.push(f.label || LABELS[f.key]);
         });
-        if (inputs.reminder) {
-          const at = inputs.reminder.value ? new Date(inputs.reminder.value).getTime() : NaN;
-          const invalid = (opts.reminder || inputs.reminder.value) && !(at > Date.now());
-          inputs.reminder.classList.toggle('-invalid', !!invalid);
-          if (invalid) missing.unshift(inputs.reminder.value ? 'a reminder in the future' : 'Remind me on');
+        if (picker) {
+          const at = picker.get();
+          const invalid = (opts.reminder || picker.has()) && !(at > Date.now());
+          picker.invalid(invalid);
+          if (invalid) missing.unshift(picker.has() ? 'a reminder in the future' : 'Remind me on');
           else if (at) {
             out[BOARD.reminderField] = toUtcString(at);
             out.work_notes = `[Reminder: ${fmtDate(at, true)}]`;
@@ -1347,8 +1430,11 @@
         if (missing.length) { err.textContent = `Please fill in: ${missing.join(', ')}`; return; }
         finish(out);
       });
-      const first = opts.reminder ? inputs.reminder : form.querySelector('select, textarea');
-      if (first) first.focus();
+      if (opts.reminder && picker) picker.focus();
+      else {
+        const first = form.querySelector('select, textarea');
+        if (first) first.focus();
+      }
     });
   }
 

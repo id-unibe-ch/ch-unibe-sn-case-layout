@@ -96,8 +96,8 @@ in the workspace's navigation bar on the left (below the other icons), **Alt+Shi
 - Assignment and state changes are saved one after the other. If ServiceNow refuses a state change
   (e.g. a business rule), the ticket stays assigned and you can open it from the message.
 - **Reminders** – *Set reminder* in the preview (or the reminder field when dropping a card on
-  Waiting) puts the ticket on hold until a date and time (quick picks: tomorrow 08:00, in 3 days,
-  next Monday, in a week). The date is stored in the ticket's *Follow up* field, with a work note.
+  Waiting) puts the ticket on hold until a date and time – calendar starting on Monday, 24-hour time
+  in 15-minute steps, quick picks: tomorrow 08:00, in 3 days, next Monday, in a week. The date is stored in the ticket's *Follow up* field, with a work note.
   While a workspace tab is open, the extension checks every 10 minutes: your tickets on hold whose
   reminder is due go back to *In Progress* (work note added) and you get a notice. If no workspace is
   open at that time, this happens the next time you open it. Reminders due for more than 30 days
