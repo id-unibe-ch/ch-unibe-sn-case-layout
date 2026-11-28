@@ -174,11 +174,28 @@
     return userName;
   }
 
+  const TICKET_FIELDS = ['sys_id', 'number', 'short_description', 'state', 'priority', 'active', 'assigned_to',
+    'assignment_group', 'sys_updated_on', 'u_last_action_from_caller', BOARD.reminderField, 'hold_reason', ...BOARD.callerFields,
+    ...BOARD.callerFields.map((f) => `${f}.user_name`)];
+
+  function toTicket(table, r) {
+    const stateLabel = dv(r.state) || val(r.state);
+    const active = val(r.active) === 'true';
+    return {
+      table, id: val(r.sys_id), number: dv(r.number), title: dv(r.short_description),
+      state: val(r.state), stateLabel, cat: active ? stateCategory(stateLabel) : 'done',
+      priority: val(r.priority), priorityLabel: dv(r.priority),
+      assignee: val(r.assigned_to), assigneeName: dv(r.assigned_to), group: dv(r.assignment_group), groupId: val(r.assignment_group),
+      followUp: utc(val(r[BOARD.reminderField])) || 0, holdReason: val(r.hold_reason),
+      caller: BOARD.callerFields.map((f) => dv(r[f])).find(Boolean) || '',
+      callerUser: BOARD.callerFields.map((f) => val(r[`${f}.user_name`])).find(Boolean) || '',
+      updated: utc(val(r.sys_updated_on)), callerActed: val(r.u_last_action_from_caller) === 'true',
+      lastReply: null, // time of my latest reply to the customer; 0 = none, null = unknown
+    };
+  }
+
   async function fetchTable(table) {
     const id = me();
-    const fields = ['sys_id', 'number', 'short_description', 'state', 'priority', 'active', 'assigned_to',
-      'assignment_group', 'sys_updated_on', 'u_last_action_from_caller', BOARD.reminderField, 'hold_reason', ...BOARD.callerFields,
-      ...BOARD.callerFields.map((f) => `${f}.user_name`)];
     const days = Math.max(...BOARD.doneDayOptions);
     // mine (active) · unassigned in my groups (active) · mine, closed within the last n days
     const q = [
@@ -187,22 +204,8 @@
       `active=false^assigned_to=${id}^sys_updated_on>=javascript:gs.daysAgoStart(${days})`,
     ].join('^NQ');
     const rows = await api(`/api/now/table/${table}?sysparm_display_value=all&sysparm_exclude_reference_link=true` +
-      `&sysparm_limit=${BOARD.limit}&sysparm_fields=${fields.join(',')}&sysparm_query=${encodeURIComponent(q)}`);
-    return rows.map((r) => {
-      const stateLabel = dv(r.state) || val(r.state);
-      const active = val(r.active) === 'true';
-      return {
-        table, id: val(r.sys_id), number: dv(r.number), title: dv(r.short_description),
-        state: val(r.state), stateLabel, cat: active ? stateCategory(stateLabel) : 'done',
-        priority: val(r.priority), priorityLabel: dv(r.priority),
-        assignee: val(r.assigned_to), assigneeName: dv(r.assigned_to), group: dv(r.assignment_group), groupId: val(r.assignment_group),
-        followUp: utc(val(r[BOARD.reminderField])) || 0, holdReason: val(r.hold_reason),
-        caller: BOARD.callerFields.map((f) => dv(r[f])).find(Boolean) || '',
-        callerUser: BOARD.callerFields.map((f) => val(r[`${f}.user_name`])).find(Boolean) || '',
-        updated: utc(val(r.sys_updated_on)), callerActed: val(r.u_last_action_from_caller) === 'true',
-        lastReply: null, // time of my latest reply to the customer; 0 = none, null = unknown
-      };
-    });
+      `&sysparm_limit=${BOARD.limit}&sysparm_fields=${TICKET_FIELDS.join(',')}&sysparm_query=${encodeURIComponent(q)}`);
+    return rows.map((r) => toTicket(table, r));
   }
 
   // My latest reply to the customer per active ticket of mine (To-Do vs. In Progress). The state
@@ -529,6 +532,11 @@
     aside .actions { margin-top: auto; display: flex; gap: 8px; }
     aside .actions .primary { flex: 1; height: 40px; }
     aside .actions .btn { height: 40px; }
+    .dlg {
+      position: fixed; inset: 0; z-index: 2147483100; pointer-events: none;
+      color: var(--text); font: 14px/1.4 Lato, Arial, sans-serif;
+    }
+    .dlg > :not([hidden]) { pointer-events: auto; }
     .toast {
       position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: 600px;
       display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: 10px;
@@ -577,7 +585,7 @@
     timer: null,
     dragId: null,
     busy: false,
-    theme: '',
+    dlg: null, // shadow root of the dialog layer
     pins: new Set(readStored('pins', [])),
     group: readStored('group', ''), // assignment group filter ('' = all)
     moved: readStored('moved', {}), // sys_id → { col, at }: cards moved to To-Do / In Progress
@@ -654,13 +662,18 @@
     return days <= BOARD.callerReplyAge.green ? 'var(--green)' : days <= BOARD.callerReplyAge.yellow ? 'var(--yellow)' : 'var(--red)';
   };
 
-  // Palette colours as CSS variables on the overlay (switches with the extension's theme)
+  // Palette colours as CSS variables on the overlay and the dialog layer (switch with the theme)
   function applyPalette() {
     const name = boardTheme();
-    if (!S.root || S.theme === name) return;
-    S.theme = name;
-    const P = PALETTES[name];
-    const ov = S.root.querySelector('.ov');
+    const targets = [S.root && S.root.querySelector('.ov'), S.dlg && S.dlg.querySelector('.dlg')].filter(Boolean);
+    targets.forEach((ov) => {
+      if (ov.__theme === name) return;
+      ov.__theme = name;
+      paletteVars(ov, PALETTES[name]);
+    });
+  }
+
+  function paletteVars(ov, P) {
     Object.entries(P).forEach(([k, v]) => { if (typeof v === 'string') ov.style.setProperty(`--${k}`, v); });
     ov.style.setProperty('--on-accent', P.onAccent);
     ov.style.setProperty('--card', P.dark ? P.surface0 : P.base);
@@ -669,6 +682,22 @@
     ov.style.setProperty('--green-strong', P.dark ? PALETTES.latte.green : PALETTES.macchiato.green);
     ov.style.colorScheme = P.dark ? 'dark' : 'light';
   }
+
+  // Layer for dialogs and messages – used by the board and by the reminder button on tickets
+  // (content.js), so it exists without the board
+  function dlg() {
+    if (!S.dlg) {
+      const host = document.createElement('div');
+      host.id = 'ext-sncl-dialog';
+      const root = host.attachShadow({ mode: 'open' });
+      root.innerHTML = `<style>${CSS}</style><div class="dlg"><div class="toast" role="status" hidden></div><div class="modal" hidden></div></div>`;
+      document.body.appendChild(host);
+      S.dlg = root;
+    }
+    applyPalette();
+    return S.dlg;
+  }
+  const modalOpen = () => !!S.dlg && !S.dlg.querySelector('.modal').hidden;
 
   function build() {
     const host = document.createElement('div');
@@ -690,8 +719,6 @@
           <div class="cols"></div>
           <aside aria-label="Ticket preview" hidden></aside>
         </main>
-        <div class="toast" role="status" hidden></div>
-        <div class="modal" hidden></div>
       </div>`;
     const types = root.querySelector('.types');
     Object.keys(BOARD.tables).forEach((table) => {
@@ -1006,8 +1033,7 @@
 
   // ticket: offer "Open ticket" (e.g. when ServiceNow refused a change)
   function toast(text, err, ticket) {
-    const t = S.root && S.root.querySelector('.toast');
-    if (!t) return;
+    const t = dlg().querySelector('.toast');
     t.innerHTML = CHECK_ICON;
     t.appendChild(el('span', null, text));
     if (ticket) {
@@ -1121,7 +1147,7 @@
   // state change, the ticket is still assigned
   async function save(t, patch, colTitle, col, message) {
     S.busy = true;
-    const cardEl = S.root.querySelector(`.card[data-id="${t.id}"]`);
+    const cardEl = S.root && S.root.querySelector(`.card[data-id="${t.id}"]`);
     if (cardEl) cardEl.classList.add('-saving');
     // assignment (with a group change and its work note – like "Assign to me" on the ticket) first
     const ASSIGN = ['assigned_to', 'assignment_group', 'work_notes'];
@@ -1130,6 +1156,7 @@
     Object.entries(patch).forEach(([k, v]) => { (('assigned_to' in patch && ASSIGN.includes(k)) ? first : rest)[k] = v; });
     const steps = [first, rest].filter((b) => Object.keys(b).length); // none: only the column changes
     let saved = 0;
+    let ok = false;
     try {
       for (const body of steps) {
         const r = await api(`/api/now/table/${t.table}/${t.id}?sysparm_fields=state,assigned_to`, {
@@ -1146,6 +1173,7 @@
         store('moved', S.moved);
       }
       toast(message || `${t.number} moved to ${colTitle}.`);
+      ok = true;
     } catch (e) {
       console.warn('[SN Case Layout] board: update failed:', e);
       const partial = saved && steps.length > 1 ? ' It is assigned to you, but its state was not changed.' : '';
@@ -1154,6 +1182,7 @@
       S.busy = false;
       await load();
     }
+    return ok;
   }
 
   // The user's assignment groups (same rule as "Assign to me" in content.js) – loaded once
@@ -1205,8 +1234,9 @@
 
   // Modal with the ticket header and the buttons Open ticket / Cancel / <okLabel>; the caller adds
   // the fields before ".err" and handles "submit". finish(result) closes it and resolves.
-  function openModal(t, kicker, okLabel, resolve, title) {
-    const modal = S.root.querySelector('.modal');
+  // opts.noOpen: no "Open ticket" (the ticket is open already); opts.extra: [label, result] buttons
+  function openModal(t, kicker, okLabel, resolve, title, opts = {}) {
+    const modal = dlg().querySelector('.modal');
     modal.textContent = '';
     const form = el('form');
     form.noValidate = true;
@@ -1223,7 +1253,15 @@
     cancel.type = 'button';
     const ok = el('button', 'primary', okLabel);
     ok.type = 'submit';
-    actions.append(openBtn, cancel, ok);
+    actions.appendChild(openBtn);
+    if (opts.noOpen) openBtn.hidden = true;
+    (opts.extra || []).forEach(([label, result], i) => {
+      const b = el('button', i || !opts.noOpen ? null : 'open', label);
+      b.type = 'button';
+      b.addEventListener('click', () => finish(result));
+      actions.appendChild(b);
+    });
+    actions.append(cancel, ok);
     form.append(err, actions);
     modal.appendChild(form);
     modal.hidden = false;
@@ -1241,24 +1279,37 @@
     return { form, err, finish };
   }
 
-  // Dialog for Waiting / Done: target state and the fields ServiceNow asks for on the form (hold
-  // reason; resolution code and notes) plus an optional reply to the customer (Waiting).
-  // Resolves to the fields to patch, or null when cancelled.
-  // Set or change the reminder of a ticket: the Waiting dialog with the reminder required
-  async function remind(t) {
+  // Set, change or clear the reminder of a ticket: the Waiting dialog with the reminder required.
+  // fromRecord: called from the ticket itself (no "Open ticket"). Resolves to true if it was saved.
+  async function remind(t, fromRecord) {
     let meta;
     try {
       meta = await loadMeta(t.table);
     } catch (e) {
       toast(`Could not read the states of ${BOARD.tables[t.table].label}: ${e.message}`, true);
-      return;
+      return false;
     }
-    const extra = await askDetails(t, 'waiting', meta, { reminder: true });
-    if (!extra) return;
+    const extra = await askDetails(t, 'waiting', meta, { reminder: true, noOpen: fromRecord });
+    if (!extra) return false;
+    if (extra.clear) return save(t, { [BOARD.reminderField]: '' }, '', null, `Reminder of ${t.number} cleared.`);
     const patch = { ...extra };
     if (t.assignee !== me()) patch.assigned_to = me();
-    await save(t, patch, '', 'waiting', `${t.number} is on hold until ${fmtDate(utc(extra[BOARD.reminderField]), true)}.`);
+    return save(t, patch, '', 'waiting', `${t.number} is on hold until ${fmtDate(utc(extra[BOARD.reminderField]), true)}.`);
   }
+
+  // Reminder from the ticket form (button next to "Assigned to", content.js)
+  window.__snclRemind = async (table, id) => {
+    if (!BOARD.tables[table] || !id) return false;
+    let t;
+    try {
+      const r = await api(`/api/now/table/${table}/${id}?sysparm_display_value=all&sysparm_exclude_reference_link=true&sysparm_fields=${TICKET_FIELDS.join(',')}`);
+      t = toTicket(table, r);
+    } catch (e) {
+      toast(`Could not read the ticket: ${e.message}`, true);
+      return false;
+    }
+    return remind(t, true);
+  };
 
   // Quick picks for the reminder: tomorrow / in 3 days / next Monday at 08:00, in a week (same time)
   function reminderPicks() {
@@ -1345,6 +1396,9 @@
     return { el: box, get: value, set, has: () => !!day, invalid: (f) => box.classList.toggle('-invalid', !!f), focus: () => (grid.querySelector('.day.-sel') || grid.querySelector('.day:not([disabled])')).focus() };
   }
 
+  // Dialog for Waiting / Done: target state and the fields ServiceNow asks for on the form (hold
+  // reason; resolution code and notes), on Waiting a reminder and an optional reply to the customer.
+  // opts.reminder: the reminder is required. Resolves to the fields to patch, or null when cancelled.
   function askDetails(t, col, meta, opts = {}) {
     const states = meta.states.filter((s) => s.cat === col);
     if (!states.length) {
@@ -1361,7 +1415,8 @@
     return new Promise((resolve) => {
       const { form, err, finish } = openModal(t, opts.reminder ? 'Reminder' : `Dropped on: ${col === 'done' ? 'Done' : 'Waiting'}`,
         col === 'done' ? 'Resolve' : opts.reminder ? 'Set reminder' : 'Put on hold', resolve,
-        col === 'done' ? 'Resolve ticket' : opts.reminder ? 'Put on hold until …' : 'Put ticket on hold');
+        col === 'done' ? 'Resolve ticket' : opts.reminder ? 'Put on hold until …' : 'Put ticket on hold',
+        { noOpen: opts.noOpen, extra: opts.reminder && t.followUp ? [['Clear reminder', { clear: true }]] : [] });
       const inputs = {};
       const addField = (key, label, control, required, tag = 'label') => {
         const l = el(tag, 'field');
@@ -1544,7 +1599,7 @@
     clearInterval(S.timer);
     // refresh while open – not while a dialog is open or a card is being moved
     S.timer = setInterval(() => {
-      if (document.visibilityState === 'visible' && !S.dragId && !S.busy && S.root.querySelector('.modal').hidden) load();
+      if (document.visibilityState === 'visible' && !S.dragId && !S.busy && !modalOpen()) load();
     }, BOARD.refreshMs);
     S.root.querySelector('.search input').focus();
     syncNavButton();
@@ -1589,7 +1644,7 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.altKey && e.shiftKey && e.code === 'KeyK') { e.preventDefault(); toggle(); return; }
-    if (e.key === 'Escape' && isOpen() && S.root.querySelector('.modal').hidden) close();
+    if (e.key === 'Escape' && isOpen() && !modalOpen()) close();
   }, true);
 
   // Popup → page (via bridge.js)

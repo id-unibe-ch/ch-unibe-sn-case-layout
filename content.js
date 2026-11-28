@@ -1145,6 +1145,15 @@
       background: rgb(var(--now-color_selection--primary-2, 45, 117, 36)); color: #fff;
     }
     .ext-sowcl-assignee button[disabled] { opacity: .6; cursor: default; }
+    /* reminder (ticket board, board.js): clock button at the start of the badge */
+    .ext-sowcl-assignee button.rem {
+      display: inline-flex; align-items: center; gap: 5px; margin-left: -8px; font-weight: 400;
+      border-color: rgb(var(--now-color_border--secondary, 205, 211, 214)); background: transparent;
+      color: rgb(var(--now-color_text--primary, 16, 23, 26));
+    }
+    .ext-sowcl-assignee button.rem.-set { font-weight: 700; }
+    .ext-sowcl-assignee button.rem.-due { font-weight: 700; border-color: rgb(var(--now-color_alert--warning-3, 184, 107, 0));
+      background: rgba(var(--now-color_alert--warning-3, 184, 107, 0), .18); }
     .ext-sowcl-assignee button[hidden] { display: none; }
     /* group picker opened by "Assign to me" */
     .ext-sowcl-groups {
@@ -1179,8 +1188,13 @@
     if (!badge) {
       badge = document.createElement('div');
       badge.className = 'ext-sowcl-assignee';
-      badge.innerHTML = '<span class="lbl">Assigned to</span><span class="who"></span><span class="grp"></span><button type="button">Assign to me</button>';
-      badge.querySelector('button').addEventListener('click', () => toggleGroupPicker(form, fsr, badge));
+      badge.innerHTML = '<button type="button" class="rem" hidden></button><span class="lbl">Assigned to</span><span class="who"></span><span class="grp"></span><button type="button" class="take">Assign to me</button>';
+      badge.querySelector('button.take').addEventListener('click', () => toggleGroupPicker(form, fsr, badge));
+      badge.querySelector('button.rem').addEventListener('click', async () => {
+        if (!window.__snclRemind) return;
+        const saved = await window.__snclRemind(form.table, form.sysId);
+        if (saved) reminders.delete(form.sysId);
+      });
       bar.appendChild(badge);
     }
     const group = fsr.querySelector('.sn-section-form-column > [name="assignment_group"]');
@@ -1191,7 +1205,8 @@
     const isMe = !!value && value === me;
     const who = badge.querySelector('.who');
     const grp = badge.querySelector('.grp');
-    const btn = badge.querySelector('button');
+    const btn = badge.querySelector('button.take');
+    renderReminder(form, badge.querySelector('button.rem'));
     if (who.textContent !== (name || 'Unassigned')) who.textContent = name || 'Unassigned';
     const g = groupName ? `· ${groupName}` : '';
     if (grp.textContent !== g) grp.textContent = g;
@@ -1199,6 +1214,49 @@
     badge.classList.toggle('-me', isMe);
     btn.hidden = isMe || !me;
     if (!badge.__busy) btn.disabled = false;
+  }
+
+  // Reminder button (Incident, UniBe Case, ID Task; active tickets): the reminder is the ticket's
+  // "Follow up" field, which the form doesn't show – read via the Table API (cached for a minute).
+  // The click opens the reminder dialog of the ticket board (board.js, window.__snclRemind).
+  const REMINDER_TABLES = ['incident', 'sn_customerservice_unibe_case', 'u_id_task'];
+  const CLOCK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>';
+  const reminders = new Map(); // sys_id → { at, loaded, active, followUp, pending }
+
+  function reminderInfo(table, sysId) {
+    const c = reminders.get(sysId);
+    if (c && (c.pending || Date.now() - c.at < 60000)) return c;
+    reminders.set(sysId, { ...(c || {}), at: Date.now(), pending: true });
+    fetch(`/api/now/table/${encodeURIComponent(table)}/${encodeURIComponent(sysId)}?sysparm_fields=follow_up,active`,
+      { headers: { Accept: 'application/json', 'X-UserToken': window.g_ck } })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`read ${r.status}`))))
+      .then(({ result }) => reminders.set(sysId, {
+        at: Date.now(), loaded: true, active: result.active === 'true',
+        followUp: Date.parse(String(result.follow_up || '').replace(' ', 'T') + 'Z') || 0, // UTC
+      }))
+      .catch(() => reminders.set(sysId, { at: Date.now(), loaded: false }));
+    return c || null;
+  }
+
+  function renderReminder(form, btn) {
+    const ok = btn && window.__snclRemind && window.g_ck && REMINDER_TABLES.includes(form.table) && form.sysId;
+    const info = ok ? reminderInfo(form.table, form.sysId) : null;
+    const show = !!(info && info.loaded && info.active);
+    btn.hidden = !show;
+    if (!show) return;
+    const due = info.followUp && info.followUp <= Date.now();
+    const when = info.followUp ? new Date(info.followUp).toLocaleString('de-CH', {
+      day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }) : '';
+    const text = !info.followUp ? 'Reminder' : due ? 'Reminder due' : when;
+    const key = `${text}|${due}`;
+    if (btn.__key === key) return;
+    btn.__key = key;
+    btn.innerHTML = CLOCK_SVG;
+    btn.appendChild(document.createTextNode(text));
+    btn.classList.toggle('-set', !!info.followUp && !due);
+    btn.classList.toggle('-due', !!due);
+    btn.title = info.followUp ? `Reminder ${due ? 'due since' : 'on'} ${when} – click to change or clear` : 'Put the ticket on hold until a date (reminder)';
   }
 
   // "Assign to me" opens a picker with the user's groups (current assignment group first), so the
@@ -1285,7 +1343,7 @@
   // Table API; the workspace picks up the change through its record watcher. A group change needs a
   // work note (mandatory in ServiceNow) – it is added automatically.
   async function assignToMe(form, badge, group) {
-    const btn = badge.querySelector('button');
+    const btn = badge.querySelector('button.take');
     const me = window.NOW && window.NOW.user && window.NOW.user.userID;
     const token = window.g_ck;
     const table = form.table;

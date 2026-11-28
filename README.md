@@ -35,6 +35,9 @@ All settings are saved automatically and follow your Chrome profile (Chrome sync
 - **Start tab** – every ticket opens in the same tab (Work notes or Reply to customer, see settings).
 - **Mandatory fields** – if a moved field becomes mandatory and is still empty, its tab is marked
   with a red `*` and selected automatically.
+- **Reminder** – the clock button at the start of the badge (Incident, UniBe Case, ID Task) puts the
+  ticket on hold until a date and time, shows the reminder once set (*Reminder due* when reached) and
+  lets you change or clear it. Same dialog and behaviour as on the [ticket board](#ticket-board).
 - **Assigned-to badge** – next to the form tabs you see who the ticket is assigned to and in which
   group. **Assign to me** opens a list of your assignment groups:
   - pick the current group (marked *current*) to assign the ticket to yourself, or
