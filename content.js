@@ -913,26 +913,71 @@
   }
 
   // Rich-text editors (TinyMCE) run in iframes – the variables do not apply there
-  function themeEditorIframes(name) {
+  function editorFrameCss(name) {
+    if (!name) return '';
     const cs = getComputedStyle(document.documentElement);
     const bg = cs.getPropertyValue('--now-color_background--primary').trim() || '255,255,255';
     const fg = cs.getPropertyValue('--now-color_text--primary').trim() || '16,23,26';
-    const link = name ? PALETTES[name].blue : '';
-    const css = `html,body{background:rgb(${bg}) !important;color:rgb(${fg}) !important;} a{color:${link};}`;
-    deepQueryAll('iframe').forEach((f) => {
-      let doc;
-      try { doc = f.contentDocument; } catch (e) { return; }
-      if (!doc || !doc.head) return;
-      let st = doc.getElementById(THEME_STYLE_ID);
-      if (!name) { if (st) st.remove(); return; }
-      if (!st) {
-        st = doc.createElement('style');
-        st.id = THEME_STYLE_ID;
-        doc.head.appendChild(st);
-      }
-      if (st.textContent !== css) st.textContent = css;
-    });
+    return `html,body{background:rgb(${bg}) !important;color:rgb(${fg}) !important;} a{color:${PALETTES[name].blue};}`;
   }
+
+  // The theme sets color-scheme: dark on the page; Chrome paints a "light" iframe document on an
+  // opaque white canvas when the schemes differ. With color-scheme: light on the iframe element the
+  // canvas stays transparent and the element's own (theme) background shows until the editor's
+  // document is styled.
+  function styleEditorFrame(f, css) {
+    const frameStyle = css ? 'light' : '';
+    if (f.style.colorScheme !== frameStyle) f.style.colorScheme = frameStyle;
+    const bg = css ? 'rgb(var(--now-color_background--primary))' : '';
+    if (f.style.backgroundColor !== bg) f.style.backgroundColor = bg;
+    let doc;
+    try { doc = f.contentDocument; } catch (e) { return; }
+    const head = doc && (doc.head || doc.documentElement);
+    if (!head) return;
+    let st = doc.getElementById(THEME_STYLE_ID);
+    if (!css) { if (st) st.remove(); return; }
+    if (!st) {
+      st = doc.createElement('style');
+      st.id = THEME_STYLE_ID;
+      head.appendChild(st);
+    }
+    if (st.textContent !== css) st.textContent = css;
+  }
+
+  function themeEditorIframes(name) {
+    const css = editorFrameCss(name);
+    deepQueryAll('iframe').forEach((f) => styleEditorFrame(f, css));
+  }
+
+  // Style an editor's iframe as soon as its document exists – otherwise it shows white until the
+  // next tick. Editors create their iframes with document.createElement: those get the theme right
+  // away, on every load, and after the editor writes its document (document.write … close(), which
+  // replaces our style element; the iframe's window – and so the patched close() – stays).
+  const restyle = (f) => styleEditorFrame(f, editorFrameCss(currentTheme()));
+  function watchEditorFrame(f) {
+    restyle(f);
+    let win;
+    try { win = f.contentWindow; } catch (e) { return; }
+    if (!win || win.__sowclPatched) return;
+    try {
+      win.__sowclPatched = true;
+      const close = win.Document.prototype.close;
+      win.Document.prototype.close = function (...args) {
+        const r = close.apply(this, args);
+        restyle(f);
+        return r;
+      };
+    } catch (e) { /* other origin */ }
+  }
+  const createElement = Document.prototype.createElement;
+  Document.prototype.createElement = function (tag, ...rest) {
+    const el = createElement.call(this, tag, ...rest);
+    if (typeof tag === 'string' && tag.toLowerCase() === 'iframe') {
+      restyle(el);
+      el.addEventListener('load', () => watchEditorFrame(el));
+    }
+    return el;
+  };
 
   function applyTheme() {
     const name = currentTheme();
