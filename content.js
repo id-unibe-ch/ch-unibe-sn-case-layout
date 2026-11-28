@@ -1084,10 +1084,16 @@
       ${prio(1, P.red, P.onAccent)}
       ${prio(2, rgba(P.peach, 0.3), P.text)}
       ${prio(3, rgba(P.yellow, 0.3), P.text)}
-      a.person-cell-link[data-sncl-initials]::before {
-        content: attr(data-sncl-initials); display: inline-flex; align-items: center; justify-content: center;
-        width: 24px; height: 24px; margin-right: 8px; border-radius: 50%; vertical-align: middle;
-        background: ${P.surface0}; color: ${P.text}; font-size: 10px; font-weight: 700; text-decoration: none;
+      /* initials and name side by side; only the name is limited to two lines */
+      .now-list-table td.row-cell .cell-content.person-cell-content[data-sncl-initials] {
+        display: flex !important; align-items: center; gap: 8px; -webkit-line-clamp: unset !important;
+      }
+      .now-list-table td.row-cell .cell-content.person-cell-content[data-sncl-initials]::before {
+        content: attr(data-sncl-initials); flex: none; display: inline-flex; align-items: center; justify-content: center;
+        width: 24px; height: 24px; border-radius: 50%; background: ${P.surface0}; color: ${P.text}; font-size: 10px; font-weight: 700;
+      }
+      .now-list-table td.row-cell .cell-content.person-cell-content[data-sncl-initials] > a.person-cell-link {
+        min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
       }
     `;
   };
@@ -1108,8 +1114,9 @@
       if ((td.getAttribute('data-sncl-prio') || '') !== v) td.setAttribute('data-sncl-prio', v);
     });
     list.shadowRoot.querySelectorAll('a.person-cell-link').forEach((a) => {
+      const box = a.closest('.person-cell-content');
       const v = initials(a.textContent || '');
-      if (v && a.getAttribute('data-sncl-initials') !== v) a.setAttribute('data-sncl-initials', v);
+      if (box && v && box.getAttribute('data-sncl-initials') !== v) box.setAttribute('data-sncl-initials', v);
     });
   }
 
