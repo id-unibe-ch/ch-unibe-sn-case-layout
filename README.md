@@ -88,13 +88,22 @@ in the workspace's navigation bar on the left (below the other icons), **Alt+Shi
 | **Backlog** | Unassigned tickets in your groups | unassigns the ticket |
 | **To-Do** | Assigned to you, not answered by you yet (whatever its state – the service desk often sets *In Progress* when forwarding) | asks for the queue (assignment group) and assigns it to you – another group moves the ticket there (work note `[moved to …]` added); the state is not set back |
 | **In Progress** | Assigned to you and answered by you (a reply to the customer) – or moved here | assigns it to you and sets the state to *In Progress* |
-| **Waiting** | Assigned to you, on hold / awaiting | asks for the state, the on hold reason and an optional reply to the customer |
+| **Waiting** | Assigned to you, on hold / awaiting | asks for the state, the on hold reason, an optional reminder and an optional reply to the customer |
 | **Done** | Assigned to you, resolved or closed in the last 1, 3, 7 or 14 days (choose in the column, default 7) | asks for the state, resolution code and resolution notes |
 
 - A card moved to To-Do or In Progress stays there until you reply to the customer afterwards (then it
   moves to In Progress). This is remembered in this browser.
 - Assignment and state changes are saved one after the other. If ServiceNow refuses a state change
   (e.g. a business rule), the ticket stays assigned and you can open it from the message.
+- **Reminders** – *Set reminder* in the preview (or the reminder field when dropping a card on
+  Waiting) puts the ticket on hold until a date and time (quick picks: tomorrow 08:00, in 3 days,
+  next Monday, in a week). The date is stored in the ticket's *Follow up* field, with a work note.
+  While a workspace tab is open, the extension checks every 10 minutes: your tickets on hold whose
+  reminder is due go back to *In Progress* (work note added) and you get a notice. If no workspace is
+  open at that time, this happens the next time you open it. Reminders due for more than 30 days
+  are not reopened automatically.
+  Cards show the reminder with a clock instead of their age; a due reminder is marked *Due* until you
+  reply to the customer or clear it (*Clear* in the preview).
 - The coloured bubbles show the ticket type; click them in the header to hide or show a type.
   The group selection next to them shows only the tickets of one assignment group (with the number
   of tickets per group).

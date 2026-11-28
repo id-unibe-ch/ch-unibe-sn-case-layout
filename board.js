@@ -62,6 +62,13 @@
     doneDayOptions: [1, 3, 7, 14],
     doneDaysDefault: 7,
     refreshMs: 60000, // auto refresh while the board is open
+    // Reminders: date in the ticket's "Follow up" field; checked every 10 minutes while a workspace
+    // tab is open – due tickets of mine on hold are set back to "In Progress" (reminders that are
+    // due for longer than reminderAutoDays only get the clock, so old follow-up dates don't reopen
+    // a pile of tickets at once)
+    reminderField: 'follow_up',
+    reminderCheckMs: 600000,
+    reminderAutoDays: 30,
     limit: 300,
     // Same thresholds as the list highlighting in content.js
     callerReplyAge: { green: 2, yellow: 10 },
@@ -170,7 +177,7 @@
   async function fetchTable(table) {
     const id = me();
     const fields = ['sys_id', 'number', 'short_description', 'state', 'priority', 'active', 'assigned_to',
-      'assignment_group', 'sys_updated_on', 'u_last_action_from_caller', ...BOARD.callerFields,
+      'assignment_group', 'sys_updated_on', 'u_last_action_from_caller', BOARD.reminderField, 'hold_reason', ...BOARD.callerFields,
       ...BOARD.callerFields.map((f) => `${f}.user_name`)];
     const days = Math.max(...BOARD.doneDayOptions);
     // mine (active) · unassigned in my groups (active) · mine, closed within the last n days
@@ -189,6 +196,7 @@
         state: val(r.state), stateLabel, cat: active ? stateCategory(stateLabel) : 'done',
         priority: val(r.priority), priorityLabel: dv(r.priority),
         assignee: val(r.assigned_to), assigneeName: dv(r.assigned_to), group: dv(r.assignment_group), groupId: val(r.assignment_group),
+        followUp: utc(val(r[BOARD.reminderField])) || 0, holdReason: val(r.hold_reason),
         caller: BOARD.callerFields.map((f) => dv(r[f])).find(Boolean) || '',
         callerUser: BOARD.callerFields.map((f) => val(r[`${f}.user_name`])).find(Boolean) || '',
         updated: utc(val(r.sys_updated_on)), callerActed: val(r.u_last_action_from_caller) === 'true',
@@ -475,6 +483,18 @@
     .card .foot .id { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .card .foot .id .num { font-size: inherit; }
     .card .foot .age { flex: none; }
+    .remind { flex: none; display: inline-flex; align-items: center; gap: 4px; font-weight: 700; color: var(--subtext1); }
+    .remind.-due { color: var(--text); background: ${tint('peach', 30)}; padding: 0 6px; border-radius: 4px; }
+    aside .reminder { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+    aside .reminder .remind { font-weight: 400; flex-basis: 100%; }
+    aside .reminder .remind.-due { flex-basis: auto; margin-right: 100%; }
+    aside .reminder button { height: 30px; padding: 0 10px; }
+    .modal .quick { display: flex; gap: 6px; flex-wrap: wrap; }
+    .modal .quick button { height: 28px; padding: 0 10px; font-size: 12px; }
+    .modal input[type="datetime-local"] {
+      font: 400 14px Lato, Arial, sans-serif; color: var(--text); background: var(--mantle);
+      border: 1px solid var(--surface1); border-radius: 8px; height: 36px; padding: 0 8px;
+    }
     aside {
       width: 360px; flex: none; display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; overflow-y: auto;
       background: var(--mantle); border-left: 1px solid var(--surface1);
@@ -589,6 +609,7 @@
   const SEARCH_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>';
   const CLOSE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>';
   const PIN_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"></path><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4z"></path></svg>';
+  const CLOCK_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>';
   const CHECK_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>';
 
   function ago(ms) {
@@ -599,6 +620,20 @@
     if (h < 24) return `${h} h ago`;
     const d = Math.round(h / 24);
     return `${d} ${d === 1 ? 'day' : 'days'} ago`;
+  }
+
+  // Date and time in the browser's format, e.g. "12.12. 09:00" (with year: "12.12.2026, 09:00")
+  const fmtDate = (ms, year) => new Date(ms).toLocaleString([], {
+    day: '2-digit', month: '2-digit', ...(year ? { year: 'numeric' } : {}), hour: '2-digit', minute: '2-digit',
+  });
+  // Date/time fields are written in ServiceNow's internal format (UTC)
+  const toUtcString = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+
+  // 'set' = reminder in the future · 'due' = reached and not dealt with yet (no reply of mine since)
+  function reminderState(t) {
+    if (!t.followUp || t.cat === 'done') return null;
+    if (t.followUp > Date.now()) return 'set';
+    return (t.lastReply || 0) > t.followUp ? null : 'due';
   }
 
   const waitColor = (ms) => {
@@ -807,7 +842,17 @@
     const id = el('span', 'id');
     id.append(el('span', 'num', t.number), document.createTextNode(` · ${t.stateLabel}`));
     id.title = `${t.number} · ${t.stateLabel}`;
-    foot.append(id, el('span', 'age', ago(t.updated)));
+    const rs = reminderState(t);
+    if (rs) {
+      // reminder instead of the age: clock with the date, "Due" once it is reached
+      const r = el('span', `remind -${rs}`);
+      r.innerHTML = CLOCK_ICON;
+      r.append(rs === 'due' ? 'Due' : fmtDate(t.followUp));
+      r.title = `${rs === 'due' ? 'Reminder due since' : 'Reminder'} ${fmtDate(t.followUp, true)}`;
+      foot.append(id, r);
+    } else {
+      foot.append(id, el('span', 'age', ago(t.updated)));
+    }
     a.append(top, el('div', 'title', t.title || '(no short description)'), meta, foot);
     a.addEventListener('dragstart', (e) => {
       S.dragId = t.id;
@@ -878,6 +923,24 @@
       if (!v) return;
       dl.append(el('dt', null, k), el('dd', null, v));
     });
+    let reminder = null;
+    if (columnOf(t) !== 'done' && columnOf(t) !== 'backlog') {
+      reminder = el('div', 'reminder');
+      const rs = reminderState(t);
+      const info = el('span', `remind${rs ? ` -${rs}` : ''}`);
+      info.innerHTML = CLOCK_ICON;
+      info.append(!t.followUp ? 'No reminder' : `${rs === 'due' ? 'Due since' : 'Reminder'} ${fmtDate(t.followUp, true)}`);
+      const setBtn = el('button', null, t.followUp ? 'Change' : 'Set reminder');
+      setBtn.type = 'button';
+      setBtn.addEventListener('click', () => remind(t));
+      reminder.append(info, setBtn);
+      if (t.followUp) {
+        const clear = el('button', null, 'Clear');
+        clear.type = 'button';
+        clear.addEventListener('click', () => save(t, { [BOARD.reminderField]: '' }, '', null, `Reminder of ${t.number} cleared.`));
+        reminder.appendChild(clear);
+      }
+    }
     const box = el('div', 'comment');
     box.append(el('span', 'by', 'Loading the latest message…'));
     const actions = el('div', 'actions');
@@ -889,7 +952,9 @@
     tab.target = '_blank';
     tab.rel = 'noopener';
     actions.append(openBtn, tab);
-    aside.append(head, el('h3', null, t.title || '(no short description)'), dl, box, actions);
+    aside.append(head, el('h3', null, t.title || '(no short description)'), dl);
+    if (reminder) aside.appendChild(reminder);
+    aside.append(box, actions);
 
     const show = (c) => {
       aside.__comment = c;
@@ -905,7 +970,7 @@
     else lastMessage(t).then((c) => { if (aside.__id === t.id) show(c); });
   }
 
-  const previewSig = (t) => [t.state, t.assignee, t.updated, t.callerActed, S.pins.has(t.id)].join('|');
+  const previewSig = (t) => [t.state, t.assignee, t.updated, t.callerActed, S.pins.has(t.id), t.followUp].join('|');
 
   // Who wrote a message: 'caller', 'me' or '' (someone else)
   function messageAuthor(t, c) {
@@ -1031,13 +1096,17 @@
       const extra = await askDetails(t, col, meta);
       if (!extra) return; // cancelled
       Object.assign(patch, extra);
+      if (extra[BOARD.reminderField]) {
+        await save(t, patch, '', col, `${t.number} is on hold until ${fmtDate(utc(extra[BOARD.reminderField]), true)}.`);
+        return;
+      }
     }
     await save(t, patch, COLUMNS.find((c) => c.id === col).title, col);
   }
 
   // Assignment and the other changes are saved one after the other: if ServiceNow refuses the
   // state change, the ticket is still assigned
-  async function save(t, patch, colTitle, col) {
+  async function save(t, patch, colTitle, col, message) {
     S.busy = true;
     const cardEl = S.root.querySelector(`.card[data-id="${t.id}"]`);
     if (cardEl) cardEl.classList.add('-saving');
@@ -1058,10 +1127,12 @@
         saved++;
       }
       // remember To-Do / In Progress (the state doesn't tell them apart)
-      if (col === 'todo' || col === 'progress') S.moved[t.id] = { col, at: Date.now() };
-      else delete S.moved[t.id];
-      store('moved', S.moved);
-      toast(`${t.number} moved to ${colTitle}.`);
+      if (col) {
+        if (col === 'todo' || col === 'progress') S.moved[t.id] = { col, at: Date.now() };
+        else delete S.moved[t.id];
+        store('moved', S.moved);
+      }
+      toast(message || `${t.number} moved to ${colTitle}.`);
     } catch (e) {
       console.warn('[SN Case Layout] board: update failed:', e);
       const partial = saved && steps.length > 1 ? ' It is assigned to you, but its state was not changed.' : '';
@@ -1160,21 +1231,51 @@
   // Dialog for Waiting / Done: target state and the fields ServiceNow asks for on the form (hold
   // reason; resolution code and notes) plus an optional reply to the customer (Waiting).
   // Resolves to the fields to patch, or null when cancelled.
-  function askDetails(t, col, meta) {
+  // Set or change the reminder of a ticket: the Waiting dialog with the reminder required
+  async function remind(t) {
+    let meta;
+    try {
+      meta = await loadMeta(t.table);
+    } catch (e) {
+      toast(`Could not read the states of ${BOARD.tables[t.table].label}: ${e.message}`, true);
+      return;
+    }
+    const extra = await askDetails(t, 'waiting', meta, { reminder: true });
+    if (!extra) return;
+    const patch = { ...extra };
+    if (t.assignee !== me()) patch.assigned_to = me();
+    await save(t, patch, '', 'waiting', `${t.number} is on hold until ${fmtDate(utc(extra[BOARD.reminderField]), true)}.`);
+  }
+
+  // Quick picks for the reminder: tomorrow / in 3 days / next Monday at 08:00, in a week (same time)
+  function reminderPicks() {
+    const at8 = (d) => { d.setHours(8, 0, 0, 0); return d; };
+    const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d; };
+    const monday = day(((8 - new Date().getDay()) % 7) || 7);
+    return [['Tomorrow 08:00', at8(day(1))], ['In 3 days', at8(day(3))], ['Next Monday', at8(monday)], ['In 1 week', day(7)]];
+  }
+  const toLocalInput = (d) => {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+
+  function askDetails(t, col, meta, opts = {}) {
     const states = meta.states.filter((s) => s.cat === col);
     if (!states.length) {
       toast(`${BOARD.tables[t.table].label} has no matching state for ${col === 'done' ? 'Done' : 'Waiting'}.`, true);
       return Promise.resolve(null);
     }
-    const preferred = targetState(meta, col);
+    // a ticket that is already on hold keeps its state and hold reason as default
+    const preferred = (t.cat === col && states.find((s) => s.value === t.state)) || targetState(meta, col);
     const LABELS = { hold: 'On hold reason', code: 'Resolution code', notes: 'Resolution notes', reply: 'Reply to customer' };
     const keys = col === 'waiting' ? ['hold', 'reply'] : ['code', 'notes'];
     const fields = keys.map((k) => meta.fields[k] && { key: k, ...meta.fields[k] }).filter(Boolean)
       .filter((f) => f.key === 'notes' || f.key === 'reply' || f.choices.length);
 
     return new Promise((resolve) => {
-      const { form, err, finish } = openModal(t, `Dropped on: ${col === 'done' ? 'Done' : 'Waiting'}`,
-        col === 'done' ? 'Resolve' : 'Put on hold', resolve, col === 'done' ? 'Resolve ticket' : 'Put ticket on hold');
+      const { form, err, finish } = openModal(t, opts.reminder ? 'Reminder' : `Dropped on: ${col === 'done' ? 'Done' : 'Waiting'}`,
+        col === 'done' ? 'Resolve' : opts.reminder ? 'Set reminder' : 'Put on hold', resolve,
+        col === 'done' ? 'Resolve ticket' : opts.reminder ? 'Put on hold until …' : 'Put ticket on hold');
       const inputs = {};
       const addField = (key, label, control, required) => {
         const l = el('label');
@@ -1190,11 +1291,34 @@
         choices.forEach((c) => s.appendChild(new Option(c.label, c.value, false, c.value === selected)));
         return s;
       };
+      // reminder: date/time with quick picks; the ticket comes back to "In Progress" then
+      const addReminder = () => {
+        const wrap = el('div');
+        const input = el('input');
+        input.type = 'datetime-local';
+        input.style.width = '100%';
+        if (t.followUp > Date.now()) input.value = toLocalInput(new Date(t.followUp));
+        const quick = el('div', 'quick');
+        reminderPicks().forEach(([label, d]) => {
+          const b = el('button', null, label);
+          b.type = 'button';
+          b.addEventListener('click', () => { input.value = toLocalInput(d); input.classList.remove('-invalid'); });
+          quick.appendChild(b);
+        });
+        wrap.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+        wrap.append(input, quick);
+        addField('reminder', 'Remind me on', wrap, !!opts.reminder);
+        inputs.reminder = input;
+      };
+      if (col === 'waiting' && opts.reminder) addReminder(); // first when setting a reminder
       addField('state', 'State', select(states, preferred && preferred.value), true);
       fields.forEach((f) => {
+        if (f.key === 'reply' && col === 'waiting' && !inputs.reminder) addReminder(); // else before the reply
         const text = f.key === 'notes' || f.key === 'reply';
-        addField(f.key, f.key === 'reply' ? LABELS.reply : f.label || LABELS[f.key], text ? el('textarea') : select(f.choices, '', true), f.key !== 'reply');
+        const control = text ? el('textarea') : select(f.choices, f.key === 'hold' ? t.holdReason : '', true);
+        addField(f.key, f.key === 'reply' ? LABELS.reply : f.label || LABELS[f.key], control, f.key !== 'reply');
       });
+      if (col === 'waiting' && !inputs.reminder) addReminder();
       // codes / notes are only needed when resolving or closing, not when cancelling
       const needed = () => col === 'waiting' ||
         !CANCEL_RE.test((states.find((s) => s.value === inputs.state.value) || {}).label || '');
@@ -1210,13 +1334,119 @@
           if (v) out[f.name] = v;
           else if (required) missing.push(f.label || LABELS[f.key]);
         });
+        if (inputs.reminder) {
+          const at = inputs.reminder.value ? new Date(inputs.reminder.value).getTime() : NaN;
+          const invalid = (opts.reminder || inputs.reminder.value) && !(at > Date.now());
+          inputs.reminder.classList.toggle('-invalid', !!invalid);
+          if (invalid) missing.unshift(inputs.reminder.value ? 'a reminder in the future' : 'Remind me on');
+          else if (at) {
+            out[BOARD.reminderField] = toUtcString(at);
+            out.work_notes = `[Reminder: ${fmtDate(at, true)}]`;
+          }
+        }
         if (missing.length) { err.textContent = `Please fill in: ${missing.join(', ')}`; return; }
         finish(out);
       });
-      const first = form.querySelector('select, textarea');
+      const first = opts.reminder ? inputs.reminder : form.querySelector('select, textarea');
       if (first) first.focus();
     });
   }
+
+  /* ---------- Reminders ---------- */
+
+  // Every BOARD.reminderCheckMs (and shortly after the workspace opens): my tickets on hold whose
+  // reminder is due are set back to "In Progress" with a work note, and a notice lists them.
+  // Only one workspace tab checks (timestamp in localStorage). A ticket whose update fails is not
+  // retried in this tab.
+  const reminderFailed = new Set();
+  async function checkReminders() {
+    if (!me() || !window.g_ck || location.pathname.startsWith('/now/nav/ui/classic/')) return;
+    const last = readStored('reminderCheck', 0);
+    if (Date.now() - last < BOARD.reminderCheckMs - 30000) return; // another tab checked
+    store('reminderCheck', Date.now());
+    const now = Date.now();
+    const back = [];
+    for (const table of Object.keys(BOARD.tables)) {
+      let rows;
+      try {
+        const q = `active=true^assigned_to=${me()}^${BOARD.reminderField}ISNOTEMPTY`;
+        rows = await api(`/api/now/table/${table}?sysparm_display_value=all&sysparm_exclude_reference_link=true&sysparm_limit=200` +
+          `&sysparm_fields=sys_id,number,short_description,state,${BOARD.reminderField}&sysparm_query=${encodeURIComponent(q)}`);
+      } catch (e) {
+        continue; // no access to this table
+      }
+      for (const r of rows) {
+        const t = { table, id: val(r.sys_id), number: dv(r.number), title: dv(r.short_description) };
+        const due = utc(val(r[BOARD.reminderField]));
+        if (!(due <= now) || now - due > BOARD.reminderAutoDays * 86400000 || reminderFailed.has(t.id)) continue;
+        if (stateCategory(dv(r.state) || val(r.state)) !== 'waiting') continue;
+        try {
+          const meta = await loadMeta(table);
+          const s = targetState(meta, 'progress');
+          if (!s) continue;
+          await api(`/api/now/table/${table}/${t.id}?sysparm_fields=state`, {
+            method: 'PATCH', body: JSON.stringify({ state: s.value, work_notes: `[Reminder due: ${fmtDate(due, true)} – back to ${s.label}]` }),
+          });
+          back.push({ ...t, ok: true });
+        } catch (e) {
+          console.warn('[SN Case Layout] board: reminder could not reopen', t.number, e);
+          reminderFailed.add(t.id);
+          back.push({ ...t, ok: false, error: readableError(e.message) });
+        }
+      }
+    }
+    if (!back.length) return;
+    if (isOpen()) {
+      const ok = back.filter((x) => x.ok).map((x) => x.number);
+      if (ok.length) toast(`Reminder due – back in progress: ${ok.join(', ')}`);
+      back.filter((x) => !x.ok).forEach((x) => toast(`Reminder due for ${x.number}, but it could not be reopened: ${x.error}`, true, x));
+      load();
+    } else {
+      reminderNotice(back);
+    }
+  }
+
+  // Notice in the workspace (bottom right) when the board is closed
+  function reminderNotice(items) {
+    const P = PALETTES[boardTheme()];
+    let n = document.getElementById('ext-sncl-reminders');
+    if (!n) {
+      n = document.createElement('div');
+      n.id = 'ext-sncl-reminders';
+      n.setAttribute('role', 'status');
+      n.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147482500;width:340px;max-height:60vh;overflow:auto;' +
+        `padding:12px 14px;border-radius:10px;background:${P.mantle};color:${P.text};border:1px solid ${P.surface1};` +
+        'box-shadow:0 6px 24px rgba(0,0,0,.35);font:13px/1.4 Lato,Arial,sans-serif;display:flex;flex-direction:column;gap:8px;';
+      const head = document.createElement('div');
+      head.style.cssText = 'display:flex;align-items:center;gap:8px;font-weight:700;';
+      head.innerHTML = CLOCK_ICON;
+      head.appendChild(document.createTextNode('Reminders due'));
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.textContent = 'Close';
+      x.style.cssText = `margin-left:auto;font:inherit;cursor:pointer;border-radius:6px;padding:2px 10px;border:1px solid ${P.surface1};background:transparent;color:${P.text};`;
+      x.addEventListener('click', () => n.remove());
+      head.appendChild(x);
+      n.appendChild(head);
+      document.body.appendChild(n);
+    }
+    items.forEach((it) => {
+      const row = document.createElement('a');
+      row.href = recordUrl(it);
+      row.style.cssText = `display:block;text-decoration:none;color:${P.text};padding:6px 8px;border-radius:6px;background:${P.base};`;
+      const b = document.createElement('b');
+      b.textContent = it.number;
+      row.append(b, document.createTextNode(` ${it.title}`));
+      const s = document.createElement('div');
+      s.style.cssText = `font-size:12px;color:${it.ok ? P.subtext1 : P.red};`;
+      s.textContent = it.ok ? 'Back in progress' : `Could not be reopened: ${it.error}`;
+      row.appendChild(s);
+      n.appendChild(row);
+    });
+  }
+
+  setTimeout(checkReminders, 20000);
+  setInterval(checkReminders, 60000); // checks itself whether BOARD.reminderCheckMs have passed
 
   /* ---------- Open / close ---------- */
 
