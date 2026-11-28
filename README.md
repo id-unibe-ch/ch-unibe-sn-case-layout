@@ -86,11 +86,15 @@ in the workspace's navigation bar on the left (below the other icons), **Alt+Shi
 | Column | Shows | Dropping a card here … |
 |---|---|---|
 | **Backlog** | Unassigned tickets in your groups | unassigns the ticket |
-| **To-Do** | Assigned to you, not answered yet | assigns it to you (state *New*) |
-| **In Progress** | Assigned to you, in progress – or already answered by you | sets the state to *In Progress* |
+| **To-Do** | Assigned to you, not answered by you yet (whatever its state – the service desk often sets *In Progress* when forwarding) | assigns it to you; the state is not set back |
+| **In Progress** | Assigned to you and answered by you (a reply to the customer) – or moved here | assigns it to you and sets the state to *In Progress* |
 | **Waiting** | Assigned to you, on hold / awaiting | asks for the state, the on hold reason and an optional reply to the customer |
 | **Done** | Assigned to you, resolved or closed in the last 1, 3, 7 or 14 days (choose in the column, default 7) | asks for the state, resolution code and resolution notes |
 
+- A card moved to To-Do or In Progress stays there until you reply to the customer afterwards (then it
+  moves to In Progress). This is remembered in this browser.
+- Assignment and state changes are saved one after the other. If ServiceNow refuses a state change
+  (e.g. a business rule), the ticket stays assigned and you can open it from the message.
 - The coloured bubbles show the ticket type; click them in the header to hide or show a type.
   The filter field searches number, title, caller and group.
 - Green cards: the caller acted last – the bar shows how long they have been waiting (same colours

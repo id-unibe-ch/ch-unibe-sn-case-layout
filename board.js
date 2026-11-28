@@ -3,8 +3,8 @@
  * Shows the user's tickets (Incident, UniBe Case, ID Task) in five columns and changes them when a
  * card is dragged to another column:
  *   Backlog      unassigned, in one of my groups                  → drop: unassign
- *   To-Do        assigned to me, not answered yet                 → drop: assign to me (state "New")
- *   In Progress  assigned to me, in progress or already answered  → drop: state "In Progress"
+ *   To-Do        assigned to me, not answered by me yet           → drop: assign to me
+ *   In Progress  assigned to me, answered by me                   → drop: assign to me, state "In Progress"
  *   Waiting      assigned to me, on hold / awaiting               → drop: asks for state, hold reason, reply
  *   Done         assigned to me, resolved / closed (last 1–14 days) → drop: asks for state, code and notes
  * A click on a card shows a preview with the latest message on the right; a double click (or "Open
@@ -71,7 +71,7 @@
   const COLUMNS = [
     { id: 'backlog', title: 'Backlog', hint: 'Unassigned in my groups', dot: 'overlay1' },
     { id: 'todo', title: 'To-Do', hint: 'Assigned to me, not answered yet', dot: 'sky' },
-    { id: 'progress', title: 'In Progress', hint: 'Answered or in progress', dot: 'blue' },
+    { id: 'progress', title: 'In Progress', hint: 'Answered or taken up by me', dot: 'blue' },
     { id: 'waiting', title: 'Waiting', hint: 'On hold / awaiting', dot: 'yellow' },
     { id: 'done', title: 'Done', hint: 'Resolved or closed in the last', dot: 'green' },
   ];
@@ -192,26 +192,29 @@
         caller: BOARD.callerFields.map((f) => dv(r[f])).find(Boolean) || '',
         callerUser: BOARD.callerFields.map((f) => val(r[`${f}.user_name`])).find(Boolean) || '',
         updated: utc(val(r.sys_updated_on)), callerActed: val(r.u_last_action_from_caller) === 'true',
-        replied: false,
+        lastReply: null, // time of my latest reply to the customer; 0 = none, null = unknown
       };
     });
   }
 
-  // New tickets assigned to me that I have already answered (comment by me) count as In Progress
+  // My latest reply to the customer per active ticket of mine (To-Do vs. In Progress). The state
+  // alone doesn't tell: the service desk sets "In Progress" when it forwards a ticket.
   async function markReplied(tickets) {
-    const ids = tickets.filter((t) => t.cat === 'new' && t.assignee === me()).map((t) => t.id);
-    if (!ids.length) return;
+    const mine = tickets.filter((t) => t.assignee === me() && (t.cat === 'new' || t.cat === 'progress'));
+    if (!mine.length) return;
     try {
       const un = await myUserName();
       if (!un) return;
-      for (let i = 0; i < ids.length; i += 100) {
-        const q = `elementIN${BOARD.replyFields.join(',')}^element_idIN${ids.slice(i, i + 100).join(',')}^sys_created_by=${un}`;
-        const rows = await api(`/api/now/table/sys_journal_field?sysparm_fields=element_id&sysparm_limit=1000&sysparm_query=${encodeURIComponent(q)}`);
-        const hit = new Set(rows.map((r) => r.element_id));
-        tickets.forEach((t) => { if (hit.has(t.id)) t.replied = true; });
+      const latest = {};
+      for (let i = 0; i < mine.length; i += 100) {
+        const ids = mine.slice(i, i + 100).map((t) => t.id);
+        const q = `elementIN${BOARD.replyFields.join(',')}^element_idIN${ids.join(',')}^sys_created_by=${un}`;
+        const rows = await api(`/api/now/table/sys_journal_field?sysparm_fields=element_id,sys_created_on&sysparm_limit=2000&sysparm_query=${encodeURIComponent(q)}`);
+        rows.forEach((r) => { latest[r.element_id] = Math.max(latest[r.element_id] || 0, utc(r.sys_created_on) || 1); });
       }
+      mine.forEach((t) => { t.lastReply = latest[t.id] || 0; });
     } catch (e) {
-      // no read access to the journal → only the state decides
+      // no read access to the journal → the state decides
       console.warn('[SN Case Layout] board: replies could not be read:', e);
     }
   }
@@ -309,8 +312,11 @@
     if (!t.assignee) return 'backlog';
     if (!mine) return null;
     if (t.cat === 'waiting') return 'waiting';
-    if (t.cat === 'progress' || t.replied) return 'progress';
-    return 'todo';
+    // a card moved to To-Do / In Progress stays there until I reply after that
+    const moved = S.moved[t.id];
+    if (moved && (moved.col === 'todo' || moved.col === 'progress') && moved.at > (t.lastReply || 0)) return moved.col;
+    if (t.lastReply === null) return t.cat === 'progress' ? 'progress' : 'todo'; // replies unknown
+    return t.lastReply ? 'progress' : 'todo';
   }
 
   /* ---------- UI ---------- */
@@ -495,6 +501,7 @@
     busy: false,
     theme: '',
     pins: new Set(readStored('pins', [])),
+    moved: readStored('moved', {}), // sys_id → { col, at }: cards moved to To-Do / In Progress
     doneDays: BOARD.doneDayOptions.includes(readStored('doneDays', 0)) ? readStored('doneDays', 0) : BOARD.doneDaysDefault,
   };
 
@@ -888,6 +895,9 @@
     const colOf = new Map(all.map((t) => [t.id, columnOf(t)]));
     const keep = [...S.pins].filter((id) => colOf.get(id) !== 'done' && (colOf.get(id) || (failed.length && !colOf.has(id))));
     if (keep.length !== S.pins.size) { S.pins = new Set(keep); store('pins', keep); }
+    const movedKeep = Object.fromEntries(Object.entries(S.moved).filter(([id]) => colOf.get(id) !== 'done' && colOf.get(id) !== 'backlog'
+      && (colOf.get(id) || (failed.length && !colOf.has(id)))));
+    if (Object.keys(movedKeep).length !== Object.keys(S.moved).length) { S.moved = movedKeep; store('moved', movedKeep); }
     S.loading = false;
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     if (failed.length) status(`Could not load: ${failed.join(', ')} · ${time}`, true);
@@ -914,18 +924,16 @@
       return;
     }
     const patch = {};
-    let note = '';
     if (col !== 'backlog' && t.assignee !== me()) patch.assigned_to = me();
     if (col === 'backlog') {
       patch.assigned_to = '';
     } else if (col === 'todo') {
-      // the state is never set back to "New" (ServiceNow's state handling refuses that) – a ticket
-      // that is further along is only assigned and shows up where its state belongs
-      if (t.cat !== 'new' || t.replied) {
-        const why = t.cat === 'new' ? 'it has already been answered' : `its state is ${t.stateLabel}`;
-        const goes = COLUMNS.find((c) => c.id === columnOf({ ...t, assignee: me() }));
-        if (!patch.assigned_to) { toast(`${t.number} stays in ${goes ? goes.title : 'its column'} because ${why}.`); return; }
-        note = `${t.number} is assigned to you. It shows up in ${goes ? goes.title : 'its column'} because ${why}.`;
+      // the state is never set back to "New" (ServiceNow's state handling refuses that); a ticket on
+      // hold is taken up again ("In Progress")
+      if (t.cat === 'waiting') {
+        const s = targetState(meta, 'progress');
+        if (!s) { toast(`${type} has no "In Progress" state.`, true); return; }
+        patch.state = s.value;
       }
     } else if (col === 'progress') {
       if (t.cat !== 'progress') {
@@ -938,17 +946,18 @@
       if (!extra) return; // cancelled
       Object.assign(patch, extra);
     }
-    await save(t, patch, COLUMNS.find((c) => c.id === col).title, note);
+    await save(t, patch, COLUMNS.find((c) => c.id === col).title, col);
   }
 
   // Assignment and the other changes are saved one after the other: if ServiceNow refuses the
   // state change, the ticket is still assigned
-  async function save(t, patch, colTitle, note) {
+  async function save(t, patch, colTitle, col) {
     S.busy = true;
     const cardEl = S.root.querySelector(`.card[data-id="${t.id}"]`);
     if (cardEl) cardEl.classList.add('-saving');
     const { assigned_to: assignee, ...rest } = patch;
-    const steps = 'assigned_to' in patch && Object.keys(rest).length ? [{ assigned_to: assignee }, rest] : [patch];
+    const steps = !Object.keys(patch).length ? [] // only the column changes (To-Do ↔ In Progress)
+      : 'assigned_to' in patch && Object.keys(rest).length ? [{ assigned_to: assignee }, rest] : [patch];
     let saved = 0;
     try {
       for (const body of steps) {
@@ -959,7 +968,11 @@
         if (body.state && r && val(r.state) && val(r.state) !== body.state) throw new Error('ServiceNow did not change the state.');
         saved++;
       }
-      toast(note || `${t.number} moved to ${colTitle}.`);
+      // remember To-Do / In Progress (the state doesn't tell them apart)
+      if (col === 'todo' || col === 'progress') S.moved[t.id] = { col, at: Date.now() };
+      else delete S.moved[t.id];
+      store('moved', S.moved);
+      toast(`${t.number} moved to ${colTitle}.`);
     } catch (e) {
       console.warn('[SN Case Layout] board: update failed:', e);
       const partial = saved && steps.length > 1 ? ' It is assigned to you, but its state was not changed.' : '';
