@@ -26,13 +26,13 @@
   <section>
     <h2>Ticket board</h2>
     <label class="row switch">
-      <span>Show board button</span>
+      <span>Board button in the navigation bar</span>
       <input type="checkbox" id="boardButton">
     </label>
     <div class="row" style="margin-top:8px;cursor:default">
       <button type="button" id="openBoard">Open board</button>
     </div>
-    <p class="hint" id="boardHint">Your tickets as a Kanban board: Backlog, To-Do, In Progress, Waiting, Done. Drag a card to change the ticket. Also with Alt+Shift+K or the “Board” button bottom right.</p>
+    <p class="hint" id="boardHint">Your tickets as a Kanban board: Backlog, To-Do, In Progress, Waiting, Done. Drag a card to change the ticket. Also with Alt+Shift+K or the board icon in the navigation bar on the left.</p>
   </section>
 
   <section>
@@ -64,6 +64,11 @@
       <input type="checkbox" id="markCallerReplies">
     </label>
     <p class="hint">Green rows: the caller acted last (Incident, UniBe Case, ID Task). Bar = days since “Updated”: green ≤ 2 · yellow 3–10 · red &gt; 10.</p>
+    <label class="row switch" style="margin-top:8px">
+      <span>Plain text instead of ServiceNow highlights</span>
+      <input type="checkbox" id="plainHighlights">
+    </label>
+    <p class="hint">Shows ServiceNow's coloured boxes in list cells (e.g. red short descriptions) as normal text. Reload the page after turning it off.</p>
   </section>
 
   <section>

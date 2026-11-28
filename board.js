@@ -9,7 +9,7 @@
  *   Done         assigned to me, resolved / closed (last 30 days) → drop: asks for state, code and notes
  * A click on a card shows a preview on the right; a double click (or "Open ticket") opens the ticket.
  *
- * Opened with the "Board" button (bottom right), Alt+Shift+K or from the extension popup.
+ * Opened with the board icon in the workspace's navigation bar, Alt+Shift+K or from the extension popup.
  * Colours: Catppuccin (palette.js) – Macchiato with the dark theme, Latte otherwise.
  * Runs in the MAIN world and talks to ServiceNow through the Table API with the user's own session
  * (window.g_ck), exactly like content.js – the board can only see and change what the user can.
@@ -295,7 +295,7 @@
     button.bubble { height: auto; padding: 5px 12px 5px 10px; font-size: 12px; }
     button.bubble.-off { opacity: .45; text-decoration: line-through; }
     main { flex: 1; min-height: 0; display: flex; }
-    .cols { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(5, minmax(200px, 1fr)); gap: 12px; padding: 16px 20px; overflow: auto; }
+    .cols { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(5, minmax(170px, 1fr)); gap: 12px; padding: 16px 20px; overflow: auto; }
     .col {
       display: flex; flex-direction: column; min-height: 0; border-radius: 12px; padding: 12px 0 0;
       background: var(--mantle); border: 2px solid transparent;
@@ -329,7 +329,10 @@
     .prio.p3 { background: ${tint('yellow', 30)}; color: var(--text); }
     .card .title { font-weight: 700; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; word-break: break-word; }
     .card .meta, .card .foot { font-size: 12px; color: var(--subtext1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .card .foot { display: flex; gap: 6px; justify-content: space-between; }
+    .card .foot { display: flex; gap: 8px; justify-content: space-between; }
+    .card .foot .id { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .card .foot .id .num { font-size: inherit; }
+    .card .foot .age { flex: none; }
     aside {
       width: 360px; flex: none; display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; overflow-y: auto;
       background: var(--mantle); border-left: 1px solid var(--surface1);
@@ -382,8 +385,6 @@
     .modal .actions .open { margin-right: auto; }
     .modal .actions button { height: 38px; }
   `;
-
-  const LAUNCHER_ID = 'ext-sncl-board-launcher';
 
   const S = {
     root: null, // shadow root of the overlay
@@ -570,7 +571,7 @@
       a.appendChild(bar);
     }
     const top = el('div', 'top');
-    top.append(bubble(t.table), el('span', 'num', t.number));
+    top.appendChild(bubble(t.table));
     if (t.priority) {
       const p = el('span', `prio p${t.priority}`, `P${t.priority}`);
       p.title = t.priorityLabel;
@@ -579,7 +580,10 @@
     const meta = el('div', 'meta', [t.caller, t.group].filter(Boolean).join(' · '));
     meta.title = meta.textContent;
     const foot = el('div', 'foot');
-    foot.append(el('span', null, t.stateLabel), el('span', null, ago(t.updated)));
+    const id = el('span', 'id');
+    id.append(el('span', 'num', t.number), document.createTextNode(` · ${t.stateLabel}`));
+    id.title = `${t.number} · ${t.stateLabel}`;
+    foot.append(id, el('span', 'age', ago(t.updated)));
     a.append(top, el('div', 'title', t.title || '(no short description)'), meta, foot);
     a.addEventListener('dragstart', (e) => {
       S.dragId = t.id;
@@ -881,11 +885,13 @@
       if (document.visibilityState === 'visible' && !S.dragId && !S.busy && S.root.querySelector('.modal').hidden) load();
     }, BOARD.refreshMs);
     S.root.querySelector('.search input').focus();
+    syncNavButton();
   }
 
   function close() {
     clearInterval(S.timer);
     if (S.root) S.root.querySelector('.ov').hidden = true;
+    syncNavButton();
   }
 
   const isOpen = () => !!S.root && !S.root.querySelector('.ov').hidden;
@@ -904,7 +910,108 @@
     window.postMessage({ type: 'sncl:open-board:result', nonce: d.nonce, ok: true }, location.origin);
   });
 
-  // "Board" button bottom right (setting "Show board button" in the popup)
+  /* ---------- Button in the left navigation bar ---------- */
+
+  // The workspace's navigation bar on the left is a ServiceNow component that keeps re-rendering, so
+  // the button is not inserted into it: it is placed (position: fixed) right below the bar's first
+  // group of icons, in the same size and with the bar's colours. Setting "Board button in the
+  // navigation bar" in the popup. Without a recognisable bar there is no button (Alt+Shift+K and the
+  // popup still work).
+  const NAV_BTN_ID = 'ext-sncl-board-nav';
+  const BOARD_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="4.5" height="16" rx="1.5"></rect><rect x="9.75" y="4" width="4.5" height="10" rx="1.5"></rect><rect x="16.5" y="4" width="4.5" height="13" rx="1.5"></rect></svg>';
+  const v = (name, fb) => `rgb(var(--now-canvas-toolbar-button--${name}, ${fb}))`;
+  const NAV_CSS = `
+    #${NAV_BTN_ID} {
+      position: fixed; z-index: 2147482000; display: flex; align-items: center; justify-content: center;
+      padding: 0; margin: 0; border: 0; border-radius: 50%; cursor: pointer; background: transparent;
+      color: ${v('color', '255, 255, 255')};
+    }
+    #${NAV_BTN_ID}:hover { background: ${v('background-color--hover', '60, 70, 80')}; color: ${v('color--focus', '255, 255, 255')}; }
+    #${NAV_BTN_ID}:focus-visible { outline: 2px solid ${v('border-color--active', '255, 255, 255')}; outline-offset: 1px; }
+    #${NAV_BTN_ID}.-active { background: ${v('background-color--active', '80, 90, 100')}; color: ${v('color--focus', '255, 255, 255')}; }
+  `;
+
+  function deepQueryAll(selector, root = document, out = []) {
+    root.querySelectorAll(selector).forEach((e) => out.push(e));
+    root.querySelectorAll('*').forEach((e) => { if (e.shadowRoot) deepQueryAll(selector, e.shadowRoot, out); });
+    return out;
+  }
+
+  // Icons of the navigation bar: small buttons at the very left, below the header
+  let navRoot = null;
+  function navButtons() {
+    const pick = (root) => deepQueryAll('button, a[href], [role="button"]', root).filter((b) => {
+      if (b.id === NAV_BTN_ID) return false;
+      const r = b.getBoundingClientRect();
+      return r.width >= 24 && r.width <= 72 && r.height >= 24 && r.height <= 72 && r.left < 40 && r.right <= 90 && r.top > 40;
+    });
+    if (navRoot && (navRoot === document || navRoot.isConnected)) {
+      const list = pick(navRoot);
+      if (list.length >= 2) return list;
+    }
+    navRoot = null;
+    const bars = deepQueryAll('sn-canvas-toolbar');
+    for (const root of [...bars.map((b) => b.shadowRoot || b), document]) {
+      const list = pick(root);
+      if (list.length >= 2) { navRoot = root; return list; }
+    }
+    return [];
+  }
+
+  // Slot below the first group of icons (icons further down, e.g. at the bottom of the bar, are ignored)
+  function navSlot() {
+    const rects = navButtons().map((b) => b.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+    if (rects.length < 2) return null;
+    let last = rects[0];
+    let gap = 8;
+    for (let i = 1; i < rects.length; i++) {
+      const g = rects[i].top - last.bottom;
+      if (g > last.height * 2) break;
+      if (g >= 0) gap = g;
+      last = rects[i];
+    }
+    const top = last.bottom + gap;
+    if (top + last.height > window.innerHeight) return null;
+    return { left: last.left, top, width: last.width, height: last.height, barRight: Math.max(...rects.map((r) => r.right)) };
+  }
+
+  function syncNavButton() {
+    let b = document.getElementById(NAV_BTN_ID);
+    const slot = boardButtonEnabled() && document.body && !location.pathname.startsWith('/now/nav/ui/classic/') ? navSlot() : null;
+    if (!slot) {
+      if (b) b.remove();
+      setBoardLeft(0);
+      return;
+    }
+    if (!document.getElementById(`${NAV_BTN_ID}-style`)) {
+      const st = document.createElement('style');
+      st.id = `${NAV_BTN_ID}-style`;
+      st.textContent = NAV_CSS;
+      document.head.appendChild(st);
+    }
+    if (!b) {
+      b = document.createElement('button');
+      b.id = NAV_BTN_ID;
+      b.type = 'button';
+      b.innerHTML = BOARD_ICON;
+      b.title = 'Ticket board (Alt+Shift+K)';
+      b.setAttribute('aria-label', 'Ticket board');
+      b.addEventListener('click', toggle);
+      document.body.appendChild(b);
+    }
+    const pos = `left:${Math.round(slot.left)}px;top:${Math.round(slot.top)}px;width:${Math.round(slot.width)}px;height:${Math.round(slot.height)}px;`;
+    if (b.__pos !== pos) { b.__pos = pos; b.style.cssText = pos; }
+    b.classList.toggle('-active', isOpen());
+    b.setAttribute('aria-pressed', String(isOpen()));
+    // the open board starts right of the navigation bar, so the bar (and this button) stay usable
+    setBoardLeft(Math.ceil(slot.barRight));
+  }
+
+  function setBoardLeft(px) {
+    const ov = S.root && S.root.querySelector('.ov');
+    if (ov && ov.__left !== px) { ov.__left = px; ov.style.left = `${px}px`; }
+  }
+
   function boardButtonEnabled() {
     try {
       const c = JSON.parse(document.documentElement.getAttribute('data-sowcl-config') || '{}');
@@ -914,26 +1021,7 @@
     }
   }
 
-  function syncLauncher() {
-    let b = document.getElementById(LAUNCHER_ID);
-    const want = boardButtonEnabled() && !!document.body && !location.pathname.startsWith('/now/nav/ui/classic/');
-    if (!want) { if (b) b.remove(); return; }
-    const P = PALETTES[boardTheme()];
-    if (!b) {
-      b = document.createElement('button');
-      b.id = LAUNCHER_ID;
-      b.type = 'button';
-      b.textContent = 'Board';
-      b.title = 'Ticket board (Alt+Shift+K)';
-      b.addEventListener('click', open);
-      document.body.appendChild(b);
-    }
-    const css = 'position:fixed;right:20px;bottom:20px;z-index:2147482000;cursor:pointer;padding:8px 16px;' +
-      `border-radius:999px;border:0;background:${P.mauve};color:${P.onAccent};font:700 13px/1 Lato,Arial,sans-serif;` +
-      'box-shadow:0 4px 14px rgba(0,0,0,.3);';
-    if (b.__css !== css) { b.__css = css; b.style.cssText = css; }
-  }
-
-  setInterval(() => { syncLauncher(); if (isOpen()) applyPalette(); }, 1000);
-  syncLauncher();
+  setInterval(() => { syncNavButton(); if (isOpen()) applyPalette(); }, 1000);
+  window.addEventListener('resize', syncNavButton);
+  syncNavButton();
 })();

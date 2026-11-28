@@ -6,6 +6,7 @@ const SNCL_DEFAULTS = {
   showEmailTab: false,
   startTab: 'work_notes',
   markCallerReplies: true,
+  plainHighlights: true,
   groupLists: true,
   enforcePrefs: true,
   enforceEnglish: true,

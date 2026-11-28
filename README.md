@@ -51,6 +51,9 @@ All settings are saved automatically and follow your Chrome profile (Chrome sync
 - **Wrapped column text** – long values (e.g. short description) wrap to at most 2 lines.
 - **Grouped lists open expanded** – when a list is grouped (e.g. by assignment group), all groups
   are expanded the first time you open it. You can still collapse them.
+- **ServiceNow highlights as plain text** – coloured boxes ServiceNow puts into list cells (e.g. red
+  short descriptions) are shown as normal text, so they don't clash with the theme and the
+  customer-reply colours. Can be turned off in the settings (reload the page afterwards).
 
 ### My lists
 
@@ -76,8 +79,9 @@ under *Lists → My lists → Created by me*. They are named `SN: …` and shown
 
 ### Ticket board
 
-A Kanban board with your tickets (Incidents, UniBe Cases, ID Tasks). Open it with the **Board**
-button bottom right, **Alt+Shift+K** or **Open board** in the extension's settings.
+A Kanban board with your tickets (Incidents, UniBe Cases, ID Tasks). Open it with the board icon
+in the workspace's navigation bar on the left (below the other icons), **Alt+Shift+K** or
+**Open board** in the extension's settings.
 
 | Column | Shows | Dropping a card here … |
 |---|---|---|
@@ -110,7 +114,8 @@ Click the extension icon to open the settings.
 | Setting | Default | Description |
 |---|---|---|
 | Theme | Catppuccin Macchiato | Colours of the workspace: Macchiato (dark), Latte (light) or ServiceNow default. |
-| Show board button | on | The **Board** button bottom right (the board also opens with Alt+Shift+K). |
+| Board button in the navigation bar | on | Board icon in the navigation bar on the left (the board also opens with Alt+Shift+K). |
+| Plain text instead of ServiceNow highlights | on | Shows ServiceNow's coloured boxes in list cells as normal text (see [Lists](#lists)). |
 | Customer request at bottom | on | Position of the original request in the activity stream (off = top). |
 | Show Email tab | off | Shows the email composer next to Work notes / Reply to customer. |
 | Start in tab | Work notes | Tab selected when a ticket opens. |

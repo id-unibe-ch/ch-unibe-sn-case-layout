@@ -2,7 +2,7 @@
 // content.js (MAIN world) via attributes on <html>:
 //   data-sowcl-theme   – "latte" or "macchiato" while a Catppuccin theme is enabled (never on classic UI pages)
 //   data-sowcl-config  – JSON with descriptionAtBottom, showEmailTab, startTab, markCallerReplies, paneWidth, filterEnabled,
-//                        postTypes, enforcePrefs, enforceEnglish, boardButton, boardTheme
+//                        postTypes, enforcePrefs, enforceEnglish, plainHighlights, boardButton, boardTheme
 (() => {
   // Classic UI pages (/now/nav/ui/classic/…) render the old UI in an iframe, which the theme
   // breaks – always use ServiceNow's own theme there
@@ -18,6 +18,7 @@
       showEmailTab: !!s.showEmailTab,
       startTab: s.startTab,
       markCallerReplies: !!s.markCallerReplies,
+      plainHighlights: !!s.plainHighlights,
       paneWidth: Number(s.paneWidth) || 0,
       filterEnabled: !!s.filterEnabled,
       postTypes: Array.isArray(s.postTypes) ? s.postTypes : [],

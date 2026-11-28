@@ -8,7 +8,7 @@
  *  - Hide the "Email" tab (optional, see popup)
  *  - Initial width of the left pane and pre-selected activity filter
  *  - Lists: wrapped column text limited to 2 lines, rows with a caller reply highlighted,
- *    groups expanded; imported lists shown under category headings in the Lists sidebar
+ *    ServiceNow's value highlights shown as plain text, groups expanded; imported lists shown under category headings in the Lists sidebar
  *  - Keep the required workspace preferences (ribbon, sidebar, activity expansion, lazy loading)
  *    and optionally the English UI language
  *  - Optional Catppuccin theme, Latte (light) or Macchiato (dark) (popup setting; never on classic UI pages)
@@ -71,6 +71,8 @@
     expandGroups: true,
     // Bar colour by days since "Updated": ≤ green → green, ≤ yellow → yellow, older → red
     callerReplyAge: { green: 2, yellow: 10 },
+    // Show ServiceNow's coloured value highlights in list cells as plain text
+    plainHighlights: true,
     /*
      * Per table (see URL /now/sow/record/<table>/…):
      *   tabs:          additional tabs in the centre; per tab "sections" (headings as RegExp)
@@ -344,6 +346,7 @@
         descriptionAtBottom: typeof c.descriptionAtBottom === 'boolean' ? c.descriptionAtBottom : CFG.descriptionAtBottom,
         showEmailTab: typeof c.showEmailTab === 'boolean' ? c.showEmailTab : CFG.showEmailTab,
         markCallerReplies: typeof c.markCallerReplies === 'boolean' ? c.markCallerReplies : CFG.markCallerReplies,
+        plainHighlights: typeof c.plainHighlights === 'boolean' ? c.plainHighlights : CFG.plainHighlights,
         startTab: ['work_notes', 'comments'].includes(c.startTab) ? c.startTab : CFG.startTab,
         paneWidth: Number.isFinite(c.paneWidth) ? c.paneWidth : CFG.leftPaneWidth,
         filterEnabled: typeof c.filterEnabled === 'boolean' ? c.filterEnabled : CFG.activityFilter,
@@ -1031,12 +1034,48 @@
     });
   }
 
+  // ServiceNow's own value highlights in list cells (coloured boxes with a dot, e.g. the red ones in
+  // "Short description") are shown as plain text, so they don't clash with the theme or the caller
+  // highlighting. Their markup is not documented, so they are recognised by their look: an element
+  // with a background colour and rounded corners. Small ones (the dot) are hidden.
+  // Each element is checked a few times (the component may style it after the first render).
+  const isTransparent = (c) => !c || c === 'transparent' || /^rgba\(.*,\s*0\)$/.test(c);
+  const SKIP_TAGS = /^(INPUT|BUTTON|IMG|SVG|CANVAS|NOW-AVATAR|NOW-CHECKBOX)$/;
+
+  function inSkipped(el, td) {
+    for (let n = el; n && n !== td; n = n.parentNode || n.host) {
+      if (n.nodeType === 1 && (SKIP_TAGS.test(n.tagName.toUpperCase()) || /avatar|checkbox/i.test(n.className || ''))) return true;
+    }
+    return false;
+  }
+
+  function plainHighlights(list) {
+    list.shadowRoot.querySelectorAll('td.row-cell').forEach((td) => {
+      deepQueryAll('*', td).forEach((el) => {
+        if ((el.__sowclPlain || 0) >= 3) return;
+        el.__sowclPlain = (el.__sowclPlain || 0) + 1;
+        const cs = getComputedStyle(el);
+        if (isTransparent(cs.backgroundColor) || !(parseFloat(cs.borderTopLeftRadius) > 0) || inSkipped(el, td)) return;
+        el.__sowclPlain = 3; // done
+        const r = el.getBoundingClientRect();
+        if (r.width && r.width <= 12 && r.height <= 12) {
+          el.style.setProperty('display', 'none', 'important');
+          return;
+        }
+        [['background', 'none'], ['border-color', 'transparent'], ['box-shadow', 'none'], ['padding', '0'], ['color', 'inherit']]
+          .forEach(([k, v]) => el.style.setProperty(k, v, 'important'));
+        deepQueryAll('*', el).forEach((c) => c.style.setProperty('color', 'inherit', 'important'));
+      });
+    });
+  }
+
   function processLists() {
-    const mark = userConfig().markCallerReplies;
+    const cfg = userConfig();
     deepQueryAll('now-list').forEach((l) => {
       if (!l.shadowRoot) return;
       if (CFG.expandGroups) expandGroups(l);
-      ensureStyle(l.shadowRoot, LIST_CSS + CALLER_REPLY_CSS(mark ? markCallerReplies(l) : []));
+      ensureStyle(l.shadowRoot, LIST_CSS + CALLER_REPLY_CSS(cfg.markCallerReplies ? markCallerReplies(l) : []));
+      if (cfg.plainHighlights) plainHighlights(l);
     });
   }
 
