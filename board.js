@@ -537,6 +537,15 @@
       color: var(--text); font: 14px/1.4 Lato, Arial, sans-serif;
     }
     .dlg > :not([hidden]) { pointer-events: auto; }
+    .newmenu {
+      position: fixed; z-index: 1; width: 200px; padding: 6px; border-radius: 10px; display: flex; flex-direction: column; gap: 2px;
+      background: var(--base); border: 1px solid var(--surface1); box-shadow: 0 8px 28px rgba(0, 0, 0, .35);
+    }
+    .newmenu[hidden] { display: none; }
+    .newmenu .head { padding: 4px 8px 6px; font-size: 12px; font-weight: 700; color: var(--subtext1); }
+    .newmenu button { justify-content: flex-start; gap: 10px; height: 36px; border: 0; background: transparent; padding: 0 10px; }
+    .newmenu button:hover, .newmenu button:focus-visible { background: var(--surface0); outline: none; }
+    .newmenu .dot { width: 8px; height: 8px; border-radius: 50%; }
     .toast {
       position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: 600px;
       display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: 10px;
@@ -712,6 +721,7 @@
           <select class="groupfilter" aria-label="Assignment group"></select>
           <span class="status" aria-live="polite"></span>
           <span class="spacer"></span>
+          <button type="button" class="newticket primary" aria-haspopup="menu">New ticket</button>
           <button type="button" class="refresh">Refresh</button>
           <button type="button" class="close" title="Close (Esc)">Close</button>
         </header>
@@ -744,6 +754,7 @@
     });
     root.querySelector('.search input').addEventListener('input', (e) => { S.search = e.target.value.trim().toLowerCase(); render(); });
     root.querySelector('.refresh').addEventListener('click', () => load());
+    root.querySelector('.newticket').addEventListener('click', (e) => newTicketMenu(e.currentTarget, 'below'));
     root.querySelector('.close').addEventListener('click', close);
 
     const cols = root.querySelector('.cols');
@@ -1655,6 +1666,62 @@
     window.postMessage({ type: 'sncl:open-board:result', nonce: d.nonce, ok: true }, location.origin);
   });
 
+  /* ---------- New ticket ---------- */
+
+  // Menu "New ticket" (navigation bar and board header): choose the type, then the workspace opens
+  // the new record (/now/sow/record/<table>/-1) – through the workspace's own router (history +
+  // popstate, opens a workspace tab as usual); if the workspace doesn't react, the page is loaded
+  // at that address.
+  function newTicketMenu(anchor, side) {
+    const root = dlg();
+    let menu = root.querySelector('.newmenu');
+    if (menu && !menu.hidden && menu.__anchor === anchor) { menu.hidden = true; return; }
+    if (!menu) {
+      menu = el('div', 'newmenu');
+      menu.setAttribute('role', 'menu');
+      menu.setAttribute('aria-label', 'New ticket');
+      root.querySelector('.dlg').appendChild(menu);
+      document.addEventListener('mousedown', (e) => {
+        if (!menu.hidden && !e.composedPath().some((n) => n === menu || n === menu.__anchor)) menu.hidden = true;
+      }, true);
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { e.stopPropagation(); menu.hidden = true; } }, true);
+    }
+    menu.__anchor = anchor;
+    menu.textContent = '';
+    menu.appendChild(el('div', 'head', 'New ticket'));
+    Object.entries(BOARD.tables).forEach(([table, cfg]) => {
+      const b = el('button', null);
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      const dot = el('span', 'dot');
+      dot.style.background = `var(--${cfg.color})`;
+      b.append(dot, el('span', null, cfg.label === 'Case' ? 'UniBe Case' : cfg.label));
+      b.addEventListener('click', () => { menu.hidden = true; newTicket(table); });
+      menu.appendChild(b);
+    });
+    const r = anchor.getBoundingClientRect();
+    menu.style.top = `${Math.round(side === 'right' ? r.top : r.bottom + 6)}px`;
+    menu.style.left = `${Math.round(side === 'right' ? r.right + 8 : r.right - 200)}px`;
+    menu.hidden = false;
+    menu.querySelector('button').focus();
+  }
+
+  function newTicket(table) {
+    const url = `/now/sow/record/${table}/-1`;
+    close();
+    const before = location.pathname;
+    const forms = () => deepQueryAll('now-record-form-section-column-layout').filter((f) => f.offsetParent);
+    const old = new Set(forms());
+    history.pushState(history.state, '', url);
+    window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+    // The workspace's router rewrites the address (…/-1_uid_<n>) and shows the new record; if
+    // nothing happened after a moment, load the page at that address
+    setTimeout(() => {
+      const shown = forms().some((f) => !old.has(f) && f.table === table);
+      if (!shown && (location.pathname === url || location.pathname === before)) location.assign(url);
+    }, 3000);
+  }
+
   /* ---------- Button in the left navigation bar ---------- */
 
   // The workspace's navigation bar on the left is a ServiceNow component that keeps re-rendering, so
@@ -1663,17 +1730,19 @@
   // navigation bar" in the popup. Without a recognisable bar there is no button (Alt+Shift+K and the
   // popup still work).
   const NAV_BTN_ID = 'ext-sncl-board-nav';
+  const NAV_NEW_ID = 'ext-sncl-new-nav';
+  const PLUS_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>';
   const BOARD_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="4.5" height="16" rx="1.5"></rect><rect x="9.75" y="4" width="4.5" height="10" rx="1.5"></rect><rect x="16.5" y="4" width="4.5" height="13" rx="1.5"></rect></svg>';
   const v = (name, fb) => `rgb(var(--now-canvas-toolbar-button--${name}, ${fb}))`;
   const NAV_CSS = `
-    #${NAV_BTN_ID} {
+    .ext-sncl-nav {
       position: fixed; z-index: 2147482000; display: flex; align-items: center; justify-content: center;
       padding: 0; margin: 0; border: 0; border-radius: 50%; cursor: pointer; background: transparent;
       color: ${v('color', '255, 255, 255')};
     }
-    #${NAV_BTN_ID}:hover { background: ${v('background-color--hover', '60, 70, 80')}; color: ${v('color--focus', '255, 255, 255')}; }
-    #${NAV_BTN_ID}:focus-visible { outline: 2px solid ${v('border-color--active', '255, 255, 255')}; outline-offset: 1px; }
-    #${NAV_BTN_ID}.-active { background: ${v('background-color--active', '80, 90, 100')}; color: ${v('color--focus', '255, 255, 255')}; }
+    .ext-sncl-nav:hover { background: ${v('background-color--hover', '60, 70, 80')}; color: ${v('color--focus', '255, 255, 255')}; }
+    .ext-sncl-nav:focus-visible { outline: 2px solid ${v('border-color--active', '255, 255, 255')}; outline-offset: 1px; }
+    .ext-sncl-nav.-active { background: ${v('background-color--active', '80, 90, 100')}; color: ${v('color--focus', '255, 255, 255')}; }
   `;
 
   function deepQueryAll(selector, root = document, out = []) {
@@ -1686,7 +1755,7 @@
   let navRoot = null;
   function navButtons() {
     const pick = (root) => deepQueryAll('button, a[href], [role="button"]', root).filter((b) => {
-      if (b.id === NAV_BTN_ID) return false;
+      if (/^ext-sncl/.test(b.id)) return false; // our own buttons
       const r = b.getBoundingClientRect();
       return r.width >= 24 && r.width <= 72 && r.height >= 24 && r.height <= 72 && r.left < 40 && r.right <= 90 && r.top > 40;
     });
@@ -1717,14 +1786,16 @@
     }
     const top = last.bottom + gap;
     if (top + last.height > window.innerHeight) return null;
-    return { left: last.left, top, width: last.width, height: last.height, barRight: Math.max(...rects.map((r) => r.right)) };
+    return { left: last.left, top, width: last.width, height: last.height, gap, barRight: Math.max(...rects.map((r) => r.right)) };
   }
 
   function syncNavButton() {
     let b = document.getElementById(NAV_BTN_ID);
+    let nb = document.getElementById(NAV_NEW_ID);
     const slot = boardButtonEnabled() && document.body && !location.pathname.startsWith('/now/nav/ui/classic/') ? navSlot() : null;
     if (!slot) {
       if (b) b.remove();
+      if (nb) nb.remove();
       setBoardLeft(0);
       return;
     }
@@ -1741,11 +1812,28 @@
       b.innerHTML = BOARD_ICON;
       b.title = 'Ticket board (Alt+Shift+K)';
       b.setAttribute('aria-label', 'Ticket board');
+      b.className = 'ext-sncl-nav';
       b.addEventListener('click', toggle);
       document.body.appendChild(b);
     }
-    const pos = `left:${Math.round(slot.left)}px;top:${Math.round(slot.top)}px;width:${Math.round(slot.width)}px;height:${Math.round(slot.height)}px;`;
-    if (b.__pos !== pos) { b.__pos = pos; b.style.cssText = pos; }
+    if (!nb) {
+      nb = document.createElement('button');
+      nb.id = NAV_NEW_ID;
+      nb.type = 'button';
+      nb.className = 'ext-sncl-nav';
+      nb.innerHTML = PLUS_ICON;
+      nb.title = 'New ticket';
+      nb.setAttribute('aria-label', 'New ticket');
+      nb.setAttribute('aria-haspopup', 'menu');
+      nb.addEventListener('click', () => newTicketMenu(nb, 'right'));
+      document.body.appendChild(nb);
+    }
+    const place = (el, top) => {
+      const pos = `left:${Math.round(slot.left)}px;top:${Math.round(top)}px;width:${Math.round(slot.width)}px;height:${Math.round(slot.height)}px;`;
+      if (el.__pos !== pos) { el.__pos = pos; el.style.cssText = pos; }
+    };
+    place(b, slot.top);
+    place(nb, slot.top + slot.height + slot.gap);
     b.classList.toggle('-active', isOpen());
     b.setAttribute('aria-pressed', String(isOpen()));
     // the open board starts right of the navigation bar, so the bar (and this button) stay usable

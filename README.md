@@ -80,6 +80,12 @@ under *Lists → My lists → Created by me*. They are named `SN: …` and shown
 - **New tickets** – while a ticket has not been saved yet, the layout is not applied, so all fields
   (description, comments, work notes, …) stay in the form. After saving, the ticket gets the layout.
 
+### New ticket
+
+The **+** icon in the workspace's navigation bar (below the board icon) and **New ticket** in the
+board's header open a menu: **Incident**, **UniBe Case** or **ID Task**. The new ticket opens in the
+workspace as usual – no need to go to the list of that type first.
+
 ### Ticket board
 
 A Kanban board with your tickets (Incidents, UniBe Cases, ID Tasks). Open it with the board icon
