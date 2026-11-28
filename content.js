@@ -1479,14 +1479,20 @@
   const SNAP_ATTRS = ['name', 'role', 'slot', 'type', 'data-itemid', 'aria-selected', 'aria-expanded', 'component-id', 'data-sncl-cat'];
   const SNAP_SKIP = /^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/;
 
+  // Child elements via the DOM's own getter – ServiceNow components may define a "children"
+  // property of their own (component props), which hides Element.children
+  const CHILD_NODES = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes').get;
+  const kids = (node) => Array.prototype.filter.call(CHILD_NODES.call(node), (n) => n.nodeType === 1);
+
   function layoutSnapshot() {
     const lines = [];
     const MAX = 25000;
     const anonymize = (v) => String(v).replace(/[0-9a-f]{32}/gi, '<id>').slice(0, 60);
     const sig = (el) => {
-      const cls = [...el.classList].slice(0, 8).join('.');
+      const cls = String(el.getAttribute('class') || '').trim().split(/\s+/).filter(Boolean).slice(0, 8).join('.');
       const attrs = SNAP_ATTRS.filter((a) => el.hasAttribute(a)).map((a) => `[${a}=${anonymize(el.getAttribute(a))}]`).join('');
-      return `${el.tagName.toLowerCase()}${el.id ? `#${anonymize(el.id)}` : ''}${cls ? `.${cls}` : ''}${attrs}`;
+      const id = el.getAttribute('id');
+      return `${el.tagName.toLowerCase()}${id ? `#${anonymize(id)}` : ''}${cls ? `.${cls}` : ''}${attrs}`;
     };
     const walkChildren = (children, depth) => {
       let prev = null;
@@ -1494,7 +1500,7 @@
       const flush = (indent) => { if (run > 2) lines.push(`${indent}… ×${run - 2} more ${prev}`); };
       for (const el of children) {
         if (lines.length > MAX) return;
-        if (SNAP_SKIP.test(el.tagName) || /^ext-/.test(el.id || '')) continue;
+        if (SNAP_SKIP.test(el.tagName) || /^ext-/.test(String(el.getAttribute('id') || ''))) continue;
         const s = sig(el);
         if (s === prev) {
           run++;
@@ -1511,9 +1517,9 @@
     const walk = (el, depth, s) => {
       const styles = el.shadowRoot ? el.shadowRoot.querySelectorAll('style').length : 0;
       lines.push(`${' '.repeat(depth)}${s}${el.shadowRoot ? ` {shadow${styles ? `, ${styles} style` : ''}}` : ''}`);
-      if (el.tagName === 'svg' || el.tagName === 'SVG' || el.tagName === 'IFRAME') return;
-      if (el.shadowRoot) walkChildren(el.shadowRoot.children, depth + 2);
-      walkChildren(el.children, depth + 1);
+      if (/^(svg|iframe)$/i.test(el.tagName)) return;
+      if (el.shadowRoot) walkChildren(kids(el.shadowRoot), depth + 2);
+      walkChildren(kids(el), depth + 1);
     };
     const vars = [];
     try {
@@ -1521,7 +1527,7 @@
       const rule = [...sheet.cssRules].find((r) => r.selectorText === ':root');
       for (const name of rule.style) vars.push(`${name}: ${rule.style.getPropertyValue(name).trim()}`);
     } catch (e) { vars.push('(theme variables not readable)'); }
-    walkChildren(document.body.children, 0);
+    walkChildren(kids(document.body), 0);
     return [
       '# SN Case Layout – layout snapshot (structure only, no content)',
       `path: ${anonymize(location.pathname).replace(/\/params\/.*$/, '/params/…')}`,
