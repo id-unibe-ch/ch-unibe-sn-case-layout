@@ -84,7 +84,8 @@ under *Lists → My lists → Created by me*. They are named `SN: …` and shown
 
 The **+** icon in the workspace's navigation bar (below the board icon) and **New ticket** in the
 board's header open a menu: **Incident**, **UniBe Case**, **ID Task**, and below a divider
-**Problem**, **Change** (ServiceNow's change wizard) and **Demand**. The new record opens in the
+**Problem**, **Change** (ServiceNow's change wizard) and **Demand** (a UniBe Case with the category
+*Idea / Demand* already set). The new record opens in the
 workspace as usual – no need to go to the list of that type first.
 
 ### Ticket board

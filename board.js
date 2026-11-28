@@ -1680,7 +1680,8 @@
     { label: 'ID Task', color: 'teal', table: 'u_id_task' },
     { label: 'Problem', color: 'peach', table: 'problem', group: 'itsm' },
     { label: 'Change', color: 'lavender', url: '/now/sow/create-change-request-page', group: 'itsm' },
-    { label: 'Demand', color: 'pink', table: 'dmn_demand', group: 'itsm' },
+    // Demands are UniBe Cases with the category "Idea / Demand" (preset through the record's query)
+    { label: 'Demand', color: 'pink', table: 'sn_customerservice_unibe_case', group: 'itsm', preset: { field: 'category', label: /idea\s*\/\s*demand/i } },
   ].map((t) => ({ ...t, url: t.url || `/now/sow/record/${t.table}/-1` }));
 
   function newTicketMenu(anchor, side) {
@@ -1718,9 +1719,31 @@
     menu.querySelector('button').focus();
   }
 
-  function newTicket(type) {
-    const { url, table } = type;
+  // Choice value of a field by its label (UI metadata, else sys_choice); '' if not found
+  async function choiceValue(table, field, labelRe) {
+    let choices = [];
+    try {
+      const r = await api(`/api/now/ui/meta/${encodeURIComponent(table)}`);
+      const cols = r && r.columns;
+      const col = Array.isArray(cols) ? cols.find((c) => (c.name || c.element) === field) : cols && cols[field];
+      choices = normChoices(col && col.choices);
+    } catch (e) { /* fall back to sys_choice */ }
+    if (!choices.length && BOARD.tables[table]) {
+      try { choices = await sysChoices(table, field); } catch (e) { /* none */ }
+    }
+    const hit = choices.find((c) => labelRe.test(c.label));
+    return hit ? hit.value : '';
+  }
+
+  async function newTicket(type) {
+    const { table } = type;
+    let { url } = type;
     close();
+    if (type.preset) {
+      const value = await choiceValue(table, type.preset.field, type.preset.label);
+      if (value) url += `/params/query/${encodeURIComponent(`${type.preset.field}=${value}`)}`;
+      else toast(`Category for ${type.label} not found – please choose it in the form.`, true);
+    }
     const before = location.pathname;
     const forms = () => deepQueryAll('now-record-form-section-column-layout').filter((f) => f.offsetParent);
     const old = new Set(forms());
